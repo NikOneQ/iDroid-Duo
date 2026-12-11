@@ -307,6 +307,33 @@ Sys kern_proc_pid(int32_t pid, uint64_t oldp, uint64_t oldlenp) {
 
 }  // namespace
 
+namespace {
+constexpr int kGradeOid = 0x1ffe;  // kern.grade_cputype
+constexpr char kGradeName[] = "kern.grade_cputype";
+
+// kern.grade_cputype: how well the processor runs a program of the cputype and cpusubtype given
+// as the new value (XNU's grade_binary; 0: not at all). dyld lists arm64e.x1 among what this
+// phone launches only where it is not 0, and an app none of the list fits is, to installd, one
+// of an earlier iOS ("needs to be updated").
+Sys grade_cputype(const uint64_t* a) {
+  int32_t type[2] = {};
+  if (!a[4] || a[5] < sizeof type || !copy_in(type, a[4], sizeof type)) return Sys::fail(d::EINVAL_);
+  int32_t grade = 0;
+  if (type[0] == 0x0100000C) {
+    switch (type[1] & 0xFFFFFF) {
+      case 12: grade = 4; break;  // arm64e.x1
+      case 2: grade = 3; break;   // arm64e
+      case 1: grade = 2; break;   // arm64v8
+      case 0: grade = 1; break;   // arm64
+    }
+  }
+  if (a[2] && !copy_out(a[2], &grade, sizeof grade)) return Sys::fail(d::EFAULT_);
+  const uint64_t len = sizeof grade;
+  if (a[3] && !copy_out(a[3], &len, sizeof len)) return Sys::fail(d::EFAULT_);
+  return Sys::ok();
+}
+}  // namespace
+
 // sysctl(int* name, u_int namelen, void* oldp, size_t* oldlenp, void* newp, size_t newlen)
 Sys sysctl(Ctx&, const uint64_t* a) {
   if (!g_boottime.sec) g_boottime.sec = time(nullptr) - 60;
@@ -317,6 +344,13 @@ Sys sysctl(Ctx&, const uint64_t* a) {
     const char* nm = reinterpret_cast<const char*>(a[4]);
     size_t nl = a[5];
     while (nl && nm[nl - 1] == 0) --nl;
+    if (nl == sizeof(kGradeName) - 1 && !memcmp(nm, kGradeName, nl)) {
+      int oid = kGradeOid;
+      memcpy(reinterpret_cast<void*>(a[2]), &oid, 4);
+      uint64_t l = 4;
+      memcpy(reinterpret_cast<void*>(a[3]), &l, 8);
+      return Sys::ok();
+    }
     if (nl == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, nl)) {
       int oid = kResolve4Oid;
       memcpy(reinterpret_cast<void*>(a[2]), &oid, 4);
@@ -356,6 +390,7 @@ Sys sysctl(Ctx&, const uint64_t* a) {
     memcpy(reinterpret_cast<void*>(a[3]), &l, 8);
     return Sys::ok();
   }
+  if (n == 1 && name[0] == kGradeOid) return grade_cputype(a);
   if (n == 1 && name[0] == kResolve4Oid) return resolve4(a);
   if (n == 1 && name[0] >= kDynBase && name[0] < kDynBase + g_ndyn) {
     Dyn& dv = g_dyn[name[0] - kDynBase];
@@ -388,6 +423,7 @@ Sys sysctl(Ctx&, const uint64_t* a) {
 Sys sysctlbyname(Ctx&, const uint64_t* a) {
   if (!g_boottime.sec) g_boottime.sec = time(nullptr) - 60;
   const char* nm = reinterpret_cast<const char*>(a[0]);
+  if (a[1] == sizeof(kGradeName) - 1 && !memcmp(nm, kGradeName, a[1])) return grade_cputype(a);
   if (a[1] == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, a[1])) return resolve4(a);
   const Entry* e = by_name(nm, a[1]);
   if (!e) {
