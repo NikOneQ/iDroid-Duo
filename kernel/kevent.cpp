@@ -337,6 +337,22 @@ void update_epoll(int fd) {
   if (epoll_ctl(g_epoll, EPOLL_CTL_MOD, fd, &ev) != 0) epoll_ctl(g_epoll, EPOLL_CTL_ADD, fd, &ev);
 }
 
+// A local stream socket that neither listens nor was ever connected. Linux polls it as hung up;
+// Darwin has nothing to read on one. (Where the host let no socket be made at a listener's path,
+// lockdownd was told of a connection for ever, and accepted none.)
+bool idle_local(int fd) {
+  int domain = 0, type = 0, listens = 0;
+  socklen_t n = sizeof(int);
+  if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &n) != 0 || domain != AF_UNIX) return false;
+  n = sizeof(int);
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &n) != 0 || type != SOCK_STREAM) return false;
+  n = sizeof(int);
+  if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listens, &n) != 0 || listens) return false;
+  sockaddr_storage peer;
+  n = sizeof peer;
+  return getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &n) != 0 && errno == ENOTCONN;
+}
+
 void* epoll_main(void*) {
   epoll_event evs[64];
   while (true) {
@@ -352,6 +368,7 @@ void* epoll_main(void*) {
         uint32_t ready = epoll_events(k);
         if (!(events & (ready | EPOLLERR | EPOLLHUP))) continue;
         k.in_epoll = false;
+        if (k.kev.filter == EVFILT_READ && (events & EPOLLHUP) && idle_local(fd)) continue;
         if (k.kev.filter == EVFILT_SOCK) {
           if (!k.sock_connected) {
             bool failed = (events & (EPOLLERR | EPOLLHUP)) != 0;
