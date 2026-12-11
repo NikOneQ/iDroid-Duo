@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -20,7 +21,7 @@ func rewriteCmd(args []string) error {
 	}
 	for _, p := range all {
 		if err := mapFile(p, func(b []byte) error {
-			if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
+			if !strings.HasPrefix(string(b[:7]), "dyld_v1") || filepath.Ext(p) == ".kept" {
 				return nil
 			}
 			for _, m := range plainMappings(b) {
@@ -34,5 +35,10 @@ func rewriteCmd(args []string) error {
 			return err
 		}
 	}
-	return nil
+	if err := keepOriginals(filepath.Join(args[0], cacheDir), o); err != nil {
+		return err
+	}
+	made, left, err := stubCache(filepath.Join(args[0], cacheDir))
+	fmt.Println("cssc", made, "left", left)
+	return err
 }

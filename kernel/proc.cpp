@@ -274,6 +274,8 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   iosurface::reset();
   gpu::reset();
   loader::reset_and_map_shared_cache("/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld");
+  if (strcmp(path_buf, "/usr/libexec/cc_fips_test") == 0)
+    loader::map_originals("/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld");
   commpage::install();
   loader::Image exe;
   if (int e = loader::map_executable(path_buf, &exe)) {

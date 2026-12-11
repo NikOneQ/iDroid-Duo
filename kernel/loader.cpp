@@ -69,7 +69,7 @@ bool is_cache_file(const char* name) {
   const char* dot = strrchr(name, '.');
   if (!dot) return true;
   return strcmp(dot, ".atlas") != 0 && strcmp(dot, ".symbols") != 0 &&
-         strcmp(dot, ".map") != 0 && strcmp(dot, ".json") != 0;
+         strcmp(dot, ".map") != 0 && strcmp(dot, ".json") != 0 && strcmp(dot, ".kept") != 0;
 }
 
 int to_host_prot(uint32_t p) {
@@ -521,6 +521,27 @@ void reset_and_map_shared_cache(const char* guest_dir) {
   vm::reset();
   vm::clear_ro_cache_dirty();
   map_shared_cache(guest_dir);
+}
+
+void map_originals(const char* guest_dir) {
+  char host[path::kMax], file[path::kMax];
+  if (path::resolve(guest_dir, true, host) != 0) return;
+  snprintf(file, sizeof file, "%s/dyld_shared_cache_arm64e_x1.kept", host);
+  int fd = open(file, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;  // a cache prepared before: its corecrypto is the original
+  uint8_t hdr[0x200], m[32];
+  if (pread(fd, hdr, sizeof hdr, 0) == sizeof hdr && memcmp(hdr, "dyld_v1", 7) == 0) {
+    const uint32_t off = rd<uint32_t>(hdr + 0x10), count = rd<uint32_t>(hdr + 0x14);
+    for (uint32_t i = 0; i < count && pread(fd, m, sizeof m, off + i * 32) == sizeof m; ++i) {
+      const uint64_t addr = rd<uint64_t>(m), size = rd<uint64_t>(m + 8);
+      if (!vm::range_in_guest(addr, size) ||
+          mmap(reinterpret_cast<void*>(addr), size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd,
+               static_cast<off_t>(rd<uint64_t>(m + 16))) == MAP_FAILED)
+        fatal("map %s: %s", file, strerror(errno));
+      vm::mark_ro_cache_dirty();
+    }
+  }
+  close(fd);
 }
 
 void rewrite_tpidrro(uint64_t addr, uint64_t len) {

@@ -521,7 +521,17 @@ func prepareCache(dir string, o Options, progress func(done, total int)) error {
 	}
 	close(next)
 	wg.Wait()
-	return failure
+	if failure != nil {
+		return failure
+	}
+	if err := keepOriginals(dir, o); err != nil {
+		return err
+	}
+	made, left, err := stubCache(dir)
+	if err == nil && made > 0 {
+		fmt.Printf("cssc %d left %d\n", made, left)
+	}
+	return err
 }
 
 func prepareCacheFile(path string, o Options) error {
@@ -594,7 +604,7 @@ func patchCache(dir string) error {
 // system has them (APFS: only the blocks the preparation changes take space), for
 // prepareCache to prepare: the main file and its subcaches, not the symbols, the atlas or
 // what other tools leave beside them (ipsw's .a2s).
-var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(_x1)?(\.[0-9]+(\.dyld[a-z]+)?)?$`)
+var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(_x1)?(\.[0-9]+(\.dyld[a-z]+)?|\.(stubs[0-9]*|kept))?$`)
 
 func cloneCache(src, dir string) error {
 	all, err := filepath.Glob(filepath.Join(src, "dyld_shared_cache_arm64e*"))

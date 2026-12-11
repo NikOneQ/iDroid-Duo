@@ -39,6 +39,9 @@ struct Image {
 // Maps /usr/lib/dyld (MH_DYLINKER) at a slide. Returns 0 or a Darwin errno.
 int map_dylinker(const char* guest_path, Image* out);
 // Rewrites `mrs xN, tpidrro_el0` to `mov xN, x18` in a writable code range.
+// Gives this process the cache's code that fwprep put aside as Apple made it (tools/fwprep/cssc.go,
+// keepOriginals): for the program that tests corecrypto, which hashes its own code.
+void map_originals(const char* guest_dir);
 void rewrite_tpidrro(uint64_t addr, uint64_t len);
 // Makes the arm64e.x1 instructions of an image mapped at addr plain ones, where the host has none.
 void rewrite_x1(uint64_t addr, uint64_t len);

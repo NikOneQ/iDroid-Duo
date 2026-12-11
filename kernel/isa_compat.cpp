@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cerrno>
 #include <cstdint>
@@ -313,7 +314,14 @@ bool emulate(ucontext_t* uc) {
     auto& m = uc->uc_mcontext;
   uint32_t insn;
   memcpy(&insn, reinterpret_cast<void*>(m.pc), sizeof insn);
-  if (g_x1 && x1(m, insn)) return true;
+  const uint64_t at = m.pc;
+  if (g_x1 && x1(m, insn)) {
+    // --log missing: what is still done here, a thousand times the price of an instruction.
+    static std::atomic<uint32_t> done{0};
+    if (const uint32_t n = ++done; n % 5000 == 0)
+      ILOG(kMissing, "isa: %u in software, the last %#x at %#llx", n, insn, (unsigned long long)at);
+    return true;
+  }
   if (g_jscvt && (insn & 0xfffffc00u) == 0x1e7e0000u)
     return jscvt(m, insn);
   if (g_generic_pac && (insn & 0xffe0fc00u) == 0x9ac03000u) {

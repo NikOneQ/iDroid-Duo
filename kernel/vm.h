@@ -49,6 +49,7 @@ void reset_keeping(const Range* kept, int nkept);
 void set_ro_cache_ranges(const Range* ranges, int nranges);
 void note_ro_cache_write(uint64_t addr, uint64_t len);
 bool ro_cache_dirty();
+void mark_ro_cache_dirty();  // this process changed them: its next program maps them anew
 void clear_ro_cache_dirty();
 
 // Marks [addr, addr+len) used or free in the allocator (no host mapping change).
