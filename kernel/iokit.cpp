@@ -73,6 +73,8 @@ Panel g_panels[kPanels] = {{1398, 2034, 460, true}, {1878, 2670, 430, true}};
 // The panel the host shows and whose digitizer its touches go to.
 std::atomic<int> g_shown_panel{0};
 void show_panel(int which);
+void lift_fingers();
+extern std::mutex g_hid_lock;
 float g_hinge = 0, g_hinge_speed = 0;  // degrees, degrees a second (hinge_event)
 
 // ---- values (OSObject trees) ---------------------------------------------------------------
@@ -1134,7 +1136,11 @@ void* show_swaps(void*) {
 void show_panel(int which) {
   if (which < 0 || which >= kPanels || g_shown_panel.exchange(which) == which) return;
   logf("ikernel: panel %d is shown", which);
-  hostlink::power(g_panels[which].on);
+  {
+    std::lock_guard<std::mutex> hold(g_hid_lock);
+    lift_fingers();  // a finger on the other panel is not on this one
+  }
+  hostlink::power(g_panels[which].on, which);
   std::lock_guard<std::mutex> hold(g_swaps_lock);
   if (g_swaps_pid != getpid()) return;
   Swap again;
@@ -1447,6 +1453,22 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   hid_enqueue(d, q, n * static_cast<uint32_t>(sizeof(Element)));
 }
 
+// Ends every finger that is down (the panel under them is another's now). Lock held.
+void lift_fingers() {
+  for (uint32_t i = 0; i < 5; ++i) {
+    if (!g_fingers[i].down) continue;
+    const float x = g_fingers[i].x, y = g_fingers[i].y;
+    const int source = g_fingers[i].source;
+    bool first = true;
+    for (auto& h : g_hid) {
+      if (h.usage_page != kUsagePageDigitizer) continue;
+      if (!first) g_fingers[i].down = true, g_fingers[i].source = source;
+      touch_from_host(h, i, 3, x, y, 0);
+      first = false;
+    }
+  }
+}
+
 // A button is a key of the consumer page (0x30 power: the side button, 0xE9 and 0xEA
 // volume), down or up.
 void key_from_host(HidService& d, uint32_t usage_page, uint32_t usage, bool down) {
@@ -1539,6 +1561,14 @@ void hinge_event(HidService& d) {
   hid_enqueue(d, &q, sizeof q - sizeof q.pad);
 }
 
+// The digitizer of the panel the host shows: each has its own (tools/fwprep/registry.go).
+HidService* touch_service() {
+  const char* want = g_shown_panel.load() ? "touchscreen2" : "touchscreen";
+  for (auto& h : g_hid)
+    if (h.usage_page == kUsagePageDigitizer && g_nodes[h.node].name == want) return &h;
+  return hid_service_for_page(kUsagePageDigitizer);
+}
+
 void input_from_host(const hostlink::Input& in) {
   if (in.kind == hostlink::Input::kPanel) {
     show_panel(static_cast<int>(in.a));
@@ -1554,7 +1584,7 @@ void input_from_host(const hostlink::Input& in) {
     return;
   }
   if (in.kind == hostlink::Input::kTouch || in.kind == hostlink::Input::kDisconnected) {
-    HidService* d = hid_service_for_page(kUsagePageDigitizer);
+    HidService* d = touch_service();
     if (!d) return;
     if (in.kind == hostlink::Input::kDisconnected) {
       for (uint32_t i = 0; i < 5; ++i) {
@@ -2154,7 +2184,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           // the one that is on.
           if (panel.on != g_panels[1 - which].on) show_panel(panel.on ? which : 1 - which);
           if (g_shown_panel.load() == which) {
-            hostlink::power(panel.on);
+            hostlink::power(panel.on, which);
             if (!panel.on) swaps_blank();
           }
         } else if (selector == 25 && scalar_out >= 1) {  // GetPowerState

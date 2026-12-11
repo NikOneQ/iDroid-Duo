@@ -49,6 +49,7 @@ uint32_t g_host_changes = 0;  // those of pictures the GPU's host shows itself (
 std::atomic<bool (*)(Picture*)> g_scanout_lock{nullptr};
 std::atomic<void (*)()> g_scanout_unlock{nullptr};
 bool g_power = true;
+uint32_t g_power_panel = 0;  // which panel that is
 // A client of the panel link: the app that shows the panel, a tool beside it (tools/panel.py).
 struct PanelClient {
   int fd;
@@ -211,6 +212,8 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
 
 // One client, on a thread of its own: it gets the picture as it is now, then every change of
 // it. Each client's input goes to the one sink.
+int power_now() { return static_cast<int>(g_power_panel << 1 | (g_power ? 1 : 0)); }  // under g_lock
+
 void* serve_client(void* arg) {
   PanelClient client{static_cast<int>(reinterpret_cast<intptr_t>(arg))};
   const int fd = client.fd;
@@ -224,18 +227,19 @@ void* serve_client(void* arg) {
   create_host_thread(&reader, nullptr, touch_main, &client);
   std::vector<uint8_t> out;
   uint64_t sent_hash = 0, scanned_at = 0;
-  int sent_power = -1;
+  int sent_power = -1;  // the power and the panel, as power_now has them
   while (true) {
     uint32_t hdr[4] = {};
     pthread_mutex_lock(&g_lock);
-    while (!client.gone && g_changes == seen && sent_power == g_power) pthread_cond_wait(&g_cond, &g_lock);
+    while (!client.gone && g_changes == seen && sent_power == power_now()) pthread_cond_wait(&g_cond, &g_lock);
     bool gone = client.gone;
-    bool power_changed = !gone && sent_power != g_power;
+    bool power_changed = !gone && sent_power != power_now();
     if (power_changed) {
-      sent_power = g_power;
+      sent_power = power_now();
       hdr[0] = kPowerMagic;
       hdr[1] = g_power;
       hdr[2] = static_cast<uint32_t>(g_refresh_hz);
+      hdr[3] = g_power_panel;
     }
     pthread_mutex_unlock(&g_lock);
     if (gone) break;
@@ -592,9 +596,10 @@ void battery_after_fork(bool child) {
 
 void set_input_sink(InputSink sink) { g_sink.store(sink); }
 
-void power(bool on) {
+void power(bool on, uint32_t panel) {
   pthread_mutex_lock(&g_lock);
   g_power = on;
+  g_power_panel = panel;
   pthread_cond_broadcast(&g_cond);
   pthread_mutex_unlock(&g_lock);
 }

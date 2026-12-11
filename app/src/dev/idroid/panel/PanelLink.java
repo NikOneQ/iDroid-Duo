@@ -22,6 +22,7 @@ final class PanelLink {
     private static final int TOUCH = 0x43544449;  // 'IDTC'
     private static final int KEY = 0x594B4449;    // 'IDKY'
     private static final int TIME = 0x4D544449;   // 'IDTM'
+    private static final int HINGE = 0x4E484449;  // 'IDHN'
     private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
 
     static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
@@ -31,7 +32,8 @@ final class PanelLink {
     interface Listener {
         /** A frame: width * height RGBA pixels in `pixels` (valid until the call returns). */
         void onFrame(int width, int height, ByteBuffer pixels);
-        void onPower(boolean on);
+        /** The panel shown (0 the outer, 1 the inner) is on or off; or another is shown. */
+        void onPower(boolean on, int panel);
         /** How often iOS draws at most, a second: what this screen should refresh at. */
         void onRefreshRate(int hz);
         void onConnection(PanelLink source, boolean connected);
@@ -81,6 +83,11 @@ final class PanelLink {
         send(packet(KEY).putInt(0x0C).putInt(usage).putInt(down ? 1 : 0).putInt(0));
     }
 
+    /** The hinge: its angle in degrees (0 folded, 180 flat) and how fast it turns (0: at rest). */
+    void hinge(float degrees, float perSecond) {
+        send(packet(HINGE).putFloat(degrees).putFloat(perSecond).putLong(0));
+    }
+
     private static ByteBuffer packet(int magic) {
         return ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(magic);
     }
@@ -108,10 +115,10 @@ final class PanelLink {
                 while (running) {
                     in.readFully(header);
                     ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
-                    int magic = h.getInt(), a = h.getInt(), b = h.getInt();
+                    int magic = h.getInt(), a = h.getInt(), b = h.getInt(), c = h.getInt();
                     if (magic == POWER) {
                         if (b > 0) listener.onRefreshRate(b);
-                        listener.onPower(a != 0);
+                        listener.onPower(a != 0, c);
                     } else if (magic == FRAME && a > 0 && b > 0 && a <= 8192 && b <= 8192) {
                         int size = a * b * 4;
                         if (pixels == null || pixels.capacity() != size) pixels = ByteBuffer.allocate(size);

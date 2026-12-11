@@ -220,8 +220,8 @@ func TestPruneLaunchdCache(t *testing.T) {
 	if !ok {
 		t.Fatalf("top-level AppExtensions lost: %#v", got["AppExtensions"])
 	}
-	if _, ok := appex["/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex"]; !ok {
-		t.Fatalf("default MercuryPosterExtension was unexpectedly removed")
+	if _, ok := appex["/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex"]; ok {
+		t.Fatalf("MercuryPosterExtension, whose shaders the GPU's host refuses, was kept")
 	}
 	if _, ok := appex["/System/Library/ExtensionKit/Extensions/PhotosPosterProvider.appex"]; !ok {
 		t.Fatalf("PhotosPosterProvider was removed from AppExtensions: a chosen poster needs its extension")

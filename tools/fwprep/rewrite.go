@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// rewriteCmd rewrites the code of a prepared root again: for a rewrite added since (each is
+// rewriteCmd rewrites the shared cache's code of a prepared root again: for a rewrite added since (each is
 // idempotent, unlike the cache's rebases, which are left alone).
 func rewriteCmd(args []string) error {
 	if len(args) != 1 {
@@ -34,5 +34,5 @@ func rewriteCmd(args []string) error {
 			return err
 		}
 	}
-	return rewritePrograms(args[0], o)
+	return nil
 }

@@ -28,6 +28,7 @@ public final class MainActivity extends Activity {
     private CameraLink camera;
     private PanelView panel;
     private HomeReady homeReady;
+    private HingeLink hinge;
     private final Runnable reapplyImmersive = () -> {
         if (!hasWindowFocus() || isFinishing() || isInMultiWindowMode()) return;
         if (Build.VERSION.SDK_INT >= 30 && !shouldRehideSystemBarsApi30()) return;
@@ -53,6 +54,8 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel);
         panel.setLink(link);
         homeReady = new HomeReady(this, panel);
+        hinge = new HingeLink(this);
+        panel.setHinge(hinge);
         setContentView(panel);
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
@@ -236,7 +239,6 @@ public final class MainActivity extends Activity {
         new Thread(() -> {  // (it looks for a running system over the network first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
             Kernel.State state = Kernel.boot(app);
-            panel.setPanel(PanelConfig.booted(app));
             homeReady.start();  // after the boot: a new one has removed what the last said
             if (state == Kernel.State.FAILED)
                 panel.setStatus(app.getString(R.string.status_failed), app.getString(R.string.status_failed_detail));
@@ -244,6 +246,7 @@ public final class MainActivity extends Activity {
                 panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
         }, "boot").start();
         link.start();
+        hinge.start(link);
         sound = new AudioLink();
         sound.start();
         try { camera = new CameraLink(this); }
@@ -261,6 +264,7 @@ public final class MainActivity extends Activity {
     protected void onStop() {
         if (camera != null) { camera.close(); camera = null; }
         sound.stop();
+        hinge.stop();
         link.stop();
         homeReady.stop();
         link = new PanelLink(panel);

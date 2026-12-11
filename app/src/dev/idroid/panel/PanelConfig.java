@@ -2,58 +2,50 @@
 
 package dev.idroid.panel;
 
-import android.content.Context;
-import android.util.DisplayMetrics;
-
 /**
- * The panel iOS boots with: one of the iPhone Duo's two, the one of the shape of the screen the
- * app is on. The outer is 1398 x 2034 at 460 ppi, the inner 2670 x 1878 at 430 ppi.
+ * The iPhone Duo's two panels, as iOS scans them out: the outer upright, the inner on its side
+ * (its top is the picture's left edge), so that what is shown of it is turned a quarter to the
+ * right. iOS draws the inner at 2007 x 2853 and its display scales that to the glass.
  */
-final class PanelConfig {
-    static final PanelConfig OUTER = new PanelConfig(1398, 2034, 460), INNER = new PanelConfig(2670, 1878, 430);
+enum PanelConfig {
+    OUTER(1398, 2034, 460, false), INNER(2007, 2853, 430, true);
 
+    /** Of the picture iOS gives, before it is turned. */
     final int width, height, ppi;
+    /** Shown turned a quarter to the right. */
+    final boolean turned;
 
-    private PanelConfig(int width, int height, int ppi) {
+    PanelConfig(int width, int height, int ppi, boolean turned) {
         this.width = width;
         this.height = height;
         this.ppi = ppi;
+        this.turned = turned;
     }
 
+    /** Width over height, as it is shown. */
     float aspect() {
-        return (float) width / height;
+        return turned ? (float) height / width : (float) width / height;
     }
 
-    /** ikernel's --panel. */
-    String spec() {
-        return width + "x" + height + "@" + ppi;
+    /** ikernel's --panel: the outer one; it knows the inner. */
+    static String spec() {
+        return OUTER.width + "x" + OUTER.height + "@" + OUTER.ppi;
     }
 
-    /** gpu-host's --mode. */
-    String mode() {
-        return width + "x" + height;
+    /**
+     * gpu-host's --mode: the one size of the pictures it hands over, whichever panel's they are.
+     * The inner's, the larger: the layer gives the outer's its shape back.
+     */
+    static String mode() {
+        return INNER.width + "x" + INNER.height;
     }
 
-    private static java.io.File record(Context c) {
-        return new java.io.File(Kernel.home(c), "boot.panel");
+    /** A point of the panel as it is shown (0..1), in the picture iOS gives. */
+    float x(float shownX, float shownY) {
+        return turned ? shownY : shownX;
     }
 
-    /** The panel the running system booted with; the outer one where none is recorded. */
-    static PanelConfig booted(Context c) {
-        return Kernel.lines(record(c)).contains(INNER.spec()) ? INNER : OUTER;
-    }
-
-    void remember(Context c) {
-        try (java.io.FileWriter w = new java.io.FileWriter(record(c))) {
-            w.write(spec() + "\n");
-        } catch (java.io.IOException e) {
-            android.util.Log.w("iDroid", "cannot record the panel", e);
-        }
-    }
-
-    /** A screen at least 600 dp wide both ways is an unfolded one. */
-    static PanelConfig of(Context c) {
-        DisplayMetrics m = c.getResources().getDisplayMetrics();
-        return Math.min(m.widthPixels, m.heightPixels) / m.density >= 600 ? INNER : OUTER;
+    float y(float shownX, float shownY) {
+        return turned ? 1 - shownX : shownY;
     }
 }

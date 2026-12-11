@@ -51,6 +51,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static ANativeWindow* g_window;
 static struct Layer* g_layer;
 static int g_left, g_top, g_width, g_height;  // the panel's rectangle on the surface
+static int g_turned;                          // the panel lies on its side: its pictures are shown turned right
 static int g_shown = 1;                       // the panel is on
 static float g_alpha = 0;                     // how much the layer shows (Java's boot animation is under it)
 static int64_t g_frames;                      // frames the host has sent, all told
@@ -77,6 +78,10 @@ static void set_rate(ASurfaceTransaction* t) {
   if (!set || !g_layer || g_rate == g_rate_set) return;
   set(t, g_layer->control, g_rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
   g_rate_set = g_rate;
+}
+
+static int32_t turn(void) {  // g_lock held
+  return g_turned ? ANATIVEWINDOW_TRANSFORM_ROTATE_90 : ANATIVEWINDOW_TRANSFORM_IDENTITY;
 }
 
 static void send_released(int fd, uint32_t seq) {
@@ -137,7 +142,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     ARect source = {0, 0, (int32_t)width, (int32_t)height};
     ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
     if (g_width > 0 && g_height > 0)
-      ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);
+      ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, turn());
     struct Shown* shown = calloc(1, sizeof *shown);
     shown->generation = g_generation;
     shown->replaced = g_on_screen;
@@ -310,18 +315,19 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setFrameRate(JNIEnv* en
 
 // The panel's rectangle on the surface, in its pixels, and whether the panel is on.
 JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setPanel(JNIEnv* env, jclass cls, jint left, jint top,
-                                                                   jint width, jint height, jboolean on) {
+                                                                   jint width, jint height, jboolean on, jboolean turned) {
   (void)env;
   (void)cls;
   pthread_mutex_lock(&g_lock);
   g_left = left, g_top = top, g_width = width, g_height = height;
   g_shown = on;
+  g_turned = turned;
   if (g_layer) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();
     if (g_on_screen && g_width > 0 && g_height > 0) {
       ARect source = {0, 0, (int32_t)g_frame_width, (int32_t)g_frame_height};
       ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
-      ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);
+      ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, turn());
     }
     set_shown(t);
     ASurfaceTransaction_apply(t);

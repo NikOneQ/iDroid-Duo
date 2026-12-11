@@ -8,7 +8,7 @@
 // Server to client, 16-byte headers:
 //   a frame: u32 'IDFB', u32 width, u32 height, u32 sequence, then width * height * 4
 //     bytes of RGBA (sent when the picture is not the one sent last);
-//   the panel's power: u32 'IDPW', u32 on, u32 refresh rate, u32 0 (off: the screen is dark
+//   the panel's power: u32 'IDPW', u32 on, u32 refresh rate, u32 panel (0 the outer, 1 the inner; off: the screen is dark
 //     whatever the last frame was; the rate, in Hz, is how often iOS draws at most, which
 //     is what the client's screen should refresh at: 0 from a server that does not say).
 // Client to server, 20 bytes each:
@@ -76,7 +76,7 @@ void battery_before_fork();
 void battery_after_fork(bool child);
 
 // The panel is switched on or off (it starts on).
-void power(bool on);
+void power(bool on, uint32_t panel = 0);
 
 // The picture: what the framebuffer shows now, BGRA8 or RGBA16F rows. The link
 // reads it between lock and unlock (lock: false if there is none), when it is told the

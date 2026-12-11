@@ -113,12 +113,6 @@ func install(args []string) error {
 		return fmt.Errorf("shared cache: %w", err)
 	}
 
-	// The programs and libraries outside the cache are arm64e.x1 code too.
-	step("programs")
-	if err := rewritePrograms(*root, HostOptions()); err != nil {
-		return fmt.Errorf("programs: %w", err)
-	}
-
 	step("registry")
 	treePath := img(deviceTree)
 	if *local {

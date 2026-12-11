@@ -280,6 +280,19 @@ func dtToNodes(n *dtNode, id *ids) *regNode {
 	return r
 }
 
+// findNode is the first node of that name in the tree, or nil.
+func findNode(n *regNode, name string) *regNode {
+	if n.name == name {
+		return n
+	}
+	for _, c := range n.children {
+		if r := findNode(c, name); r != nil {
+			return r
+		}
+	}
+	return nil
+}
+
 func service(name, cls string, chain []string, props vDict, id *ids) *regNode {
 	p := vDict{{"IOClass", vStr(cls)}, {"IOProviderClass", vStr("IOResources")},
 		{"IOMatchCategory", vStr(cls)}, {"IOUserClientClass", vStr(cls + "UserClient")}}
@@ -424,7 +437,20 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 		}
 		return &regNode{name: name, class: "IOHIDEventDriver", chain: hidChain, planes: 1, id: id.take(), props: props}
 	}
-	services = append(services, hid("touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}}))
+	// One a panel, told apart by the panel's identifier (display0 and display1 of the product).
+	for i, name := range []string{"touchscreen", "touchscreen2"} {
+		extra := vDict{{"DisplayIntegrated", vBool(true)}}
+		if d := findNode(tree, fmt.Sprintf("display%d", i)); d != nil {
+			if v, _ := d.props.get("framebuffer-identifier"); v != nil {
+				if b, ok := v.(vData); ok {
+					extra = append(extra, kv{"displayUUID", vStr(cstr(b))})
+				}
+			}
+		} else if i > 0 {
+			continue // a phone with one panel
+		}
+		services = append(services, hid(name, "Touchscreen", 0x0D, 0x04, extra))
+	}
 	services = append(services, hid("buttons", "Buttons", 0x0C, 0x01, nil))
 
 	// The hinge's angle (kernel/iokit.cpp, hinge_event).
@@ -513,7 +539,7 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 		children: services}
 	return &regNode{name: "Root", class: "IORegistryEntry", chain: []string{"IORegistryEntry", "OSObject"}, planes: 3,
 		id: 0x100000100 - 1, props: vDict{{"IOKitBuildVersion", vStr("Darwin Kernel Version 27.2.0")},
-			{"OSKernelCPUType", vU32(0x0100000C)}, {"OSKernelCPUSubtype", vU32(2)},
+			{"OSKernelCPUType", vU32(0x0100000C)}, {"OSKernelCPUSubtype", vU32(12)},
 			{"IORegistryPlanes", vDict{{"IOService", vStr("IOService")}, {"IODeviceTree", vStr("IODeviceTree")}}}},
 		children: []*regNode{platform, tree}}
 }
@@ -642,7 +668,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "3-duo5\n"
+const registryVersion = "3-duo7\n"
 
 // Where a root keeps its registry, the stamp of the version that made it, and the device
 // tree it was made from.

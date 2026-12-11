@@ -33,8 +33,8 @@ final class FirmwareInstall {
      * like): the System volume and the cryptex are what take the time. The two sizes are
      * this firmware's (FirmwareDownload's build).
      */
-    private static final String[] STEPS = {"system", "cryptex", "cache", "programs", "registry", "data"};
-    private static final long[] WEIGHTS = {16_000_000_000L, 7_500_023_477L, 1_500_000_000L, 300_000_000L, 10_000_000L, 300_000_000L};
+    private static final String[] STEPS = {"system", "cryptex", "cache", "registry", "data"};
+    private static final long[] WEIGHTS = {16_000_000_000L, 7_500_023_477L, 1_500_000_000L, 10_000_000L, 300_000_000L};
     static final long TOTAL;
     static long total() { return TOTAL; }
     static {

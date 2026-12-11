@@ -43,19 +43,19 @@ final class Kernel {
         killAll();  // what is left of a boot that no longer serves the panel
         File home = home(c);
         HomeReady.forget(c);  // the new system says again when its Home Screen is up
-        PanelConfig panel = PanelConfig.of(c);
-        panel.remember(c);
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
         java.util.List<String> cmd = new java.util.ArrayList<>();
         cmd.add(ikernel);
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
         cmd.add("--panel");
-        cmd.add(panel.spec());
+        cmd.add(PanelConfig.spec());
+        cmd.add("--hinge");
+        cmd.add(String.valueOf(HingeLink.last(c)));
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
         GuestFiles.install(c, new File(home, "root"));  // the speaker's driver, the app installer, an 8-bit framebuffer
-        java.util.List<String> gpu = Gpu.start(c, home, panel);  // hardware rendering, where the GPU's host starts
+        java.util.List<String> gpu = Gpu.start(c, home);  // hardware rendering, where the GPU's host starts
         cmd.addAll(gpu);
         if (gpu.isEmpty()) {
             // Drawn on the CPU, going Home from an app can abort backboardd ("found !=
