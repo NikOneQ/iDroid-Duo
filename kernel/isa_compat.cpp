@@ -20,7 +20,7 @@
 namespace idroid::isa_compat {
 namespace {
 
-bool g_jscvt, g_address_pac, g_generic_pac, g_rcpc;
+bool g_jscvt, g_address_pac, g_generic_pac, g_rcpc, g_x1;
 std::array<uint64_t, 2> g_generic_key;
 
 fpsimd_context* fp_context(mcontext_t& m) {
@@ -197,6 +197,102 @@ bool ldapr(mcontext_t& m, uint32_t insn) {
   return true;
 }
 
+// What the A20's code (arm64e.x1) has over the host's: PAC-LR and checked pointer arithmetic
+// where fwprep left them (corecrypto, code made at run time), CSSC (a minimum, a maximum, a bit
+// count: no plain instruction does one), and MTE's, which without tags are moves and no-ops.
+bool x1(mcontext_t& m, uint32_t insn) {
+  const unsigned rd = insn & 31, rn = (insn >> 5) & 31, rm = (insn >> 16) & 31;
+  const bool wide = insn >> 31;
+  const auto reg = [&](unsigned r) { return r == 31 ? 0 : wide ? m.regs[r] : m.regs[r] & 0xffffffffu; };
+  const auto base = [&](unsigned r) { return r == 31 ? m.sp : m.regs[r]; };
+  const auto set = [&](uint64_t v) {
+    if (rd != 31) m.regs[rd] = wide ? v : v & 0xffffffffu;
+    m.pc += 4;
+    return true;
+  };
+  const auto set_base = [&](unsigned r, uint64_t v) { (r == 31 ? m.sp : m.regs[r]) = v; };
+  // CSSC, one source: CTZ, CNT, ABS.
+  switch (insn & 0x7ffffc00u) {
+    case 0x5ac01800u: {
+      const uint64_t v = reg(rn);
+      return set(v ? std::countr_zero(v) : wide ? 64 : 32);
+    }
+    case 0x5ac01c00u: return set(std::popcount(reg(rn)));
+    case 0x5ac02000u: {
+      const uint64_t v = reg(rn);
+      return set(v >> (wide ? 63 : 31) & 1 ? 0 - v : v);
+    }
+  }
+  // CSSC, two sources (0x1ac06000..6c00) or an immediate (0x11c00000..cc0000): SMAX, UMAX,
+  // SMIN, UMIN, in that order.
+  const bool two = (insn & 0x7fe0f000u) == 0x1ac06000u, imm = (insn & 0x7ff00000u) == 0x11c00000u;
+  if (two || imm) {
+    const unsigned op = two ? (insn >> 10) & 3 : (insn >> 18) & 3;
+    const uint64_t a = reg(rn);
+    const int8_t imm8 = static_cast<int8_t>(insn >> 10);
+    const uint64_t b = two ? reg(rm) : op & 1 ? static_cast<uint8_t>(imm8) : static_cast<uint64_t>(int64_t{imm8});
+    const auto sgn = [&](uint64_t v) { return wide ? static_cast<int64_t>(v) : int64_t{static_cast<int32_t>(v)}; };
+    switch (op) {
+      case 0: return set(sgn(a) > sgn(b) ? a : b);
+      case 1: return set(a > b ? a : b);
+      case 2: return set(sgn(a) < sgn(b) ? a : b);
+      default: return set(a < b ? a : b);
+    }
+  }
+  // PAC-LR: signs and checks nothing without keys; its returns return.
+  const uint32_t nokey = insn & 0xfffffbffu;
+  if (nokey == 0xdac183feu || nokey == 0xdac1a3feu || nokey == 0xdac18bfeu || nokey == 0xdac1bbfeu ||
+      (insn & 0xfffff81fu) == 0xdac1901eu || (insn & 0xffc0001fu) == 0xf380001fu) {
+    m.pc += 4;
+    return true;
+  }
+  if ((insn & 0xffc0001fu) == 0x5500001fu || ((insn & 0xfffffbe0u) == 0xd65f0be0u && rd != 31)) {
+    if ((m.regs[30] & 3) || !vm::range_in_guest(m.regs[30], 4)) return false;
+    m.pc = m.regs[30];
+    return true;
+  }
+  // Checked pointer arithmetic: ADDPT, SUBPT, MADDPT, MSUBPT.
+  if ((insn & 0xbfe0e000u) == 0x9a002000u) {
+    const uint64_t v = (rm == 31 ? 0 : m.regs[rm]) << ((insn >> 10) & 7);
+    set_base(rd, insn & (1u << 30) ? base(rn) - v : base(rn) + v);
+    m.pc += 4;
+    return true;
+  }
+  if ((insn & 0xffe00000u) == 0x9b600000u) {
+    const unsigned ra = (insn >> 10) & 31;
+    const uint64_t v = reg(rn) * reg(rm);
+    return set(insn & (1u << 15) ? reg(ra) - v : reg(ra) + v);
+  }
+  // MTE: there are no tags. IRG, GMI, SUBP; ADDG, SUBG; STG and ST2G (STZG's zeroing is not
+  // done: refused), LDG.
+  if ((insn & 0xffe0fc00u) == 0x9ac01000u) {
+    set_base(rd, base(rn));
+    m.pc += 4;
+    return true;
+  }
+  if ((insn & 0xffe0fc00u) == 0x9ac01400u) return set(reg(rm) | 1);
+  if ((insn & 0xffe0fc00u) == 0x9ac00000u)
+    return set(static_cast<uint64_t>((static_cast<int64_t>(base(rn) << 8) >> 8) - (static_cast<int64_t>(base(rm) << 8) >> 8)));
+  if ((insn & 0xbfc0c000u) == 0x91800000u) {
+    const uint64_t off = ((insn >> 16) & 63) * 16;
+    set_base(rd, insn & (1u << 30) ? base(rn) - off : base(rn) + off);
+    m.pc += 4;
+    return true;
+  }
+  if ((insn & 0xff600000u) == 0xd9200000u && (insn & 0xc00u)) {
+    const int64_t off = (static_cast<int64_t>(static_cast<uint64_t>(insn) << 43) >> 55) * 16;
+    if ((insn & 0xc00u) != 0x800u) set_base(rn, base(rn) + off);
+    m.pc += 4;
+    return true;
+  }
+  if ((insn & 0xffe00c00u) == 0xd9600000u) {
+    if (rd != 31) m.regs[rd] &= ~(0xfull << 56);
+    m.pc += 4;
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 void init() {
@@ -205,6 +301,7 @@ void init() {
   g_address_pac = !(hwcap & HWCAP_PACA);
   g_generic_pac = !(hwcap & HWCAP_PACG);
   g_rcpc = !(hwcap & HWCAP_LRCPC);
+  g_x1 = true;  // no phone's processor has PAC-LR or FEAT_CPA
   if (g_generic_pac && getrandom(g_generic_key.data(), sizeof g_generic_key, 0) != sizeof g_generic_key)
     fatal("cannot initialize software PACGA key");
   if (g_jscvt || g_address_pac || g_generic_pac || g_rcpc)
@@ -213,10 +310,10 @@ void init() {
 }
 
 bool emulate(ucontext_t* uc) {
-  if (!g_jscvt && !g_address_pac && !g_generic_pac && !g_rcpc) return false;
-  auto& m = uc->uc_mcontext;
+    auto& m = uc->uc_mcontext;
   uint32_t insn;
   memcpy(&insn, reinterpret_cast<void*>(m.pc), sizeof insn);
+  if (g_x1 && x1(m, insn)) return true;
   if (g_jscvt && (insn & 0xfffffc00u) == 0x1e7e0000u)
     return jscvt(m, insn);
   if (g_generic_pac && (insn & 0xffe0fc00u) == 0x9ac03000u) {

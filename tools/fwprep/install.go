@@ -15,15 +15,18 @@ import (
 // The IPSW and the members of it the app downloads, with their sizes unpacked: as in
 // FirmwareDownload.java, which changes with them (it has the device tree's packed size).
 const (
-	ipswSize       = 11435790353
-	systemImage    = "141-10327-223.dmg.aea"
-	systemSize     = 8388608000
-	cryptexImage   = "141-09773-235.dmg.aea"
+	ipswSize       = 13445557143
+	systemImage    = "141-28898-100.dmg.aea"
+	systemSize     = 9529458688
+	cryptexImage   = "141-28400-104.dmg.aea"
 	cryptexSize    = 2415919104
-	deviceTree     = "DeviceTree.d27ap.im4p"
+	deviceTree     = "DeviceTree.v68ap.im4p"
 	deviceTreeDir  = "Firmware/all_flash/" // in the IPSW; the download keeps the base name
-	deviceTreeSize = 51568
+	deviceTreeSize = 74522
 )
+
+// cacheDir is the shared cache's place in a root.
+const cacheDir = "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"
 
 // install makes a root ikernel boots out of the downloaded members, in `root`, which must
 // not exist yet or be what an interrupted install left (it is started over).
@@ -105,9 +108,15 @@ func install(args []string) error {
 	}
 
 	step("cache")
-	if err := prepareCache(filepath.Join(*root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"), HostOptions(),
+	if err := prepareCache(filepath.Join(*root, cacheDir), HostOptions(),
 		func(done, total int) { fmt.Printf("progress %d %d\n", done, total) }); err != nil {
 		return fmt.Errorf("shared cache: %w", err)
+	}
+
+	// The programs and libraries outside the cache are arm64e.x1 code too.
+	step("programs")
+	if err := rewritePrograms(*root, HostOptions()); err != nil {
+		return fmt.Errorf("programs: %w", err)
 	}
 
 	step("registry")

@@ -202,7 +202,7 @@ var fills = map[string][]byte{
 	"regulatory-model-number": []byte("A2649\x00"),
 	"config-number":           make([]byte, 16),
 	"unique-chip-id":          u64(0x001A2B3C4D5E6F70),
-	"chip-id":                 u32(0x8110),
+	"chip-id":                 u32(0x8160),
 	"board-id":                u32(0x0E),
 	"mac-address-wifi0":       {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x01},
 	"mac-address-bluetooth0":  {0x02, 0xd2, 0x7a, 0x00, 0x00, 0x02},
@@ -476,11 +476,11 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 			props: vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
 				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)}}})
 	}
-	platform := &regNode{name: "D27AP", class: "AppleARMPE",
+	platform := &regNode{name: "V68AP", class: "AppleARMPE",
 		chain: []string{"AppleARMPE", "IOPlatformExpert", "IOService", "IORegistryEntry", "OSObject"}, planes: 1, id: id.take(),
 		props: vDict{{"IOPlatformSerialNumber", vStr("F2LXJ0NN0D27")},
 			{"IOPlatformUUID", vStr("6B0E3C9A-1D27-4F2A-9C11-D27A00000001")},
-			{"model", vData("iPhone14,7\x00")}, {"compatible", vData("D27AP\x00iPhone14,7\x00AppleARM\x00")},
+			{"model", vData("iPhone19,4\x00")}, {"compatible", vData("V68AP\x00iPhone19,4\x00AppleARM\x00")},
 			{"IOPolledInterface", vStr("")}},
 		children: services}
 	return &regNode{name: "Root", class: "IORegistryEntry", chain: []string{"IORegistryEntry", "OSObject"}, planes: 3,

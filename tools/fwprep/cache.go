@@ -59,9 +59,9 @@ var codePatches = []codePatch{
 	// (the CPU renderer every server carries); render_update/render_surface take whatever
 	// renderer() returns. (Where the GPU's host runs, ikernel undoes this at load:
 	// kernel/loader.cpp.)
-	{0x184301BB4, []uint32{0xD503237F}, []uint32{branch(0x184301BB4, 0x1846713D8)}},
+	{0x18428D57C, []uint32{insnNop}, []uint32{branch(0x18428D57C, 0x1845F3BCC)}},
 	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
-	{0x1846BA540, nil, []uint32{0xD2800000, 0xD65F03C0}},
+	{0x18463BC0C, nil, []uint32{0xD2800000, 0xD65F03C0}},
 }
 
 var le = binary.LittleEndian
@@ -201,8 +201,62 @@ func plainLdapr(w uint32) uint32 {
 	return ldar | w&0xC00003FF
 }
 
+// The A20's code (cpusubtype arm64e.x1) has two more kinds no Arm processor of a phone runs:
+// PAC-LR (the return address signed with the PC too: no effect without keys, so a NOP or a
+// RET) and checked pointer arithmetic (ADDPT and its like, whose plain form computes the same
+// where no tag is changed).
+const (
+	pacLRMask     = 0xFFFFFBFF // the key (A, B) aside
+	pacLRPacnbi   = 0xDAC183FE // PACNBI{A,B}SPPC
+	pacLRPaci     = 0xDAC1A3FE // PACI{A,B}SPPC
+	pacLRPaci17   = 0xDAC18BFE // PACI{A,B}171615
+	pacLRAuti17   = 0xDAC1BBFE // AUTI{A,B}171615
+	autLRRegMask  = 0xFFFFF81F
+	autLRReg      = 0xDAC1901E // AUTI{A,B}SPPCR Xn
+	autLRImmMask  = 0xFFC0001F
+	autLRImm      = 0xF380001F // AUTI{A,B}SPPC label
+	retLRImm      = 0x5500001F // RETA{A,B}SPPC label
+	retLRRegMask  = 0xFFFFFBE0
+	retLRReg      = 0xD65F0BE0 // RETA{A,B}SPPCR Xm
+	addptMask     = 0xFFE0E000
+	addpt         = 0x9A002000 // ADDPT Xd|SP, Xn|SP, Xm{, LSL #n}
+	subpt         = 0xDA002000
+	addExtUXTX    = 0x8B206000 // ADD Xd|SP, Xn|SP, Xm, UXTX #n (SUB: | 1<<30)
+	addShifted    = 0x8B000000 // ADD Xd, Xn, Xm, LSL #n
+	addptOperands = 0x001F1FFF
+	maddptMask    = 0xFFE00000
+	maddpt        = 0x9B600000 // MADDPT, MSUBPT
+)
+
+// plainX1 is the plain form of an arm64e.x1 instruction, or 0 where w is none of them.
+func plainX1(w uint32) uint32 {
+	switch {
+	case w&pacLRMask == pacLRPacnbi, w&pacLRMask == pacLRPaci, w&pacLRMask == pacLRPaci17, w&pacLRMask == pacLRAuti17,
+		w&autLRRegMask == autLRReg, w&autLRImmMask == autLRImm:
+		return insnNop
+	case w&autLRImmMask == retLRImm, w&retLRRegMask == retLRReg:
+		return insnRet
+	case w&addptMask == addpt, w&addptMask == subpt:
+		op := w & (1 << 30)
+		if w>>10&7 <= 4 {
+			return addExtUXTX | op | w&addptOperands
+		}
+		// The extended form shifts by 4 at most; the shifted-register one has no SP.
+		if w&0x1F == 0x1F || w>>5&0x1F == 0x1F {
+			return 0
+		}
+		return addShifted | op | w&addptOperands
+	case w&maddptMask == maddpt:
+		return w &^ 0x00600000
+	}
+	return 0
+}
+
 // plainPauth is w's plain form, or 0 where w is none of the rewritten ones.
 func plainPauth(w uint32) uint32 {
+	if p := plainX1(w); p != 0 {
+		return p
+	}
 	switch {
 	case w == insnRetaa || w == insnRetab:
 		return insnRet
@@ -262,20 +316,7 @@ func rewriteCode(b []byte, m mapping, o Options) int {
 			continue
 		}
 		images++
-		ncmds, cmdsEnd := le.Uint32(b[h+16:]), h+32+uint64(le.Uint32(b[h+20:]))
-		if cmdsEnd > end {
-			continue
-		}
-		// The load commands: (offset, cmd, size) of each that fits.
-		var cmds [][3]uint64
-		for i, lc := uint32(0), h+32; i < ncmds && lc+8 <= cmdsEnd; i++ {
-			cmd, size := le.Uint32(b[lc:]), uint64(le.Uint32(b[lc+4:]))
-			if size < 8 || lc+size > cmdsEnd {
-				break
-			}
-			cmds = append(cmds, [3]uint64{lc, uint64(cmd), size})
-			lc += size
-		}
+		cmds := loadCommands(b, h, end)
 		if codeKeep[installName(b, cmds)] {
 			continue
 		}
@@ -291,25 +332,51 @@ func rewriteCode(b []byte, m mapping, o Options) int {
 					continue
 				}
 				from := m.foff + addr - m.addr
-				for off := from; off+4 <= from+ssize; off += 4 {
-					w := le.Uint32(b[off:])
-					p := plainPauth(w)
-					if p == 0 && o.NoPauth && w&xpacdMask == xpaci {
-						p = insnNop
-					}
-					if p == 0 && o.Ldar {
-						p = plainLdapr(w)
-					}
-					if p != 0 {
-						le.PutUint32(b[off:], p)
-						n++
-					}
-				}
+				n += rewriteRange(b, from, ssize, o)
 			}
 		}
 	}
 	if images == 0 && o.NoPauth {
 		n += rewriteStubs(b, m)
+	}
+	return n
+}
+
+// loadCommands is the load commands of the Mach-O at h, as (offset, cmd, size), up to the
+// first that does not fit.
+func loadCommands(b []byte, h, end uint64) [][3]uint64 {
+	ncmds, cmdsEnd := le.Uint32(b[h+16:]), h+32+uint64(le.Uint32(b[h+20:]))
+	if cmdsEnd > end {
+		return nil
+	}
+	var cmds [][3]uint64
+	for i, lc := uint32(0), h+32; i < ncmds && lc+8 <= cmdsEnd; i++ {
+		cmd, size := le.Uint32(b[lc:]), uint64(le.Uint32(b[lc+4:]))
+		if size < 8 || lc+size > cmdsEnd {
+			break
+		}
+		cmds = append(cmds, [3]uint64{lc, uint64(cmd), size})
+		lc += size
+	}
+	return cmds
+}
+
+// rewriteRange rewrites the instructions of one section, and says how many.
+func rewriteRange(b []byte, from, size uint64, o Options) int {
+	n := 0
+	for off := from; off+4 <= from+size; off += 4 {
+		w := le.Uint32(b[off:])
+		p := plainPauth(w)
+		if p == 0 && o.NoPauth && w&xpacdMask == xpaci {
+			p = insnNop
+		}
+		if p == 0 && o.Ldar {
+			p = plainLdapr(w)
+		}
+		if p != 0 {
+			le.PutUint32(b[off:], p)
+			n++
+		}
 	}
 	return n
 }
@@ -523,7 +590,7 @@ func patchCache(dir string) error {
 // system has them (APFS: only the blocks the preparation changes take space), for
 // prepareCache to prepare: the main file and its subcaches, not the symbols, the atlas or
 // what other tools leave beside them (ipsw's .a2s).
-var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(\.[0-9]+(\.dyld[a-z]+)?)?$`)
+var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(_x1)?(\.[0-9]+(\.dyld[a-z]+)?)?$`)
 
 func cloneCache(src, dir string) error {
 	all, err := filepath.Glob(filepath.Join(src, "dyld_shared_cache_arm64e*"))
