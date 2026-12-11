@@ -148,8 +148,8 @@ func stubCache(dir string) (made, left int, err error) {
 		}
 		out = fmt.Sprintf("%s%d", stubsFile, i)
 	}
-	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
-	if err != nil {
+	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e_x1*"))
+	if err != nil || len(all) == 0 {
 		return 0, 0, err
 	}
 	type found struct {
@@ -364,8 +364,8 @@ func keepOriginals(dir string, o Options) error {
 	if _, err := os.Stat(filepath.Join(dir, keptFile)); err == nil {
 		return nil
 	}
-	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
-	if err != nil {
+	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e_x1*"))
+	if err != nil || len(all) == 0 { // (a watch's cache is not of arm64e.x1)
 		return err
 	}
 	head := make([]byte, guestPage)

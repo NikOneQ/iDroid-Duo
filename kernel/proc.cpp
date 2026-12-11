@@ -5,6 +5,7 @@
 #include "battery.h"
 #include "gpu.h"
 #include "hostlink.h"
+#include "identity.h"
 #include "iokit.h"
 #include "iosurface.h"
 
@@ -48,8 +49,10 @@ constexpr int kMaxProcs = 512;
 pid_t fork_guest() {
   battery::before_fork();
   hostlink::battery_before_fork();
+  hostlink::volume_before_fork();
   pid_t child = ::fork();
   const int saved_errno = errno;
+  hostlink::volume_after_fork(child == 0);
   hostlink::battery_after_fork(child == 0);
   battery::after_fork(child == 0);
   errno = saved_errno;
@@ -158,7 +161,13 @@ int guest_env(const char* gpath, const char** out) {
         replaced = strncmp(g_guest_env[i], g_guest_env[j], len) == 0;
       if (!replaced) out[n++] = g_guest_env[i];
     }
-  if (g_panel_env) out[n++] = g_panel_env;
+  if (g_panel_env) {
+    out[n++] = g_panel_env;
+    // A phone whose panel changes its rate (the iPhone Duo's does) moves at 60 Hz until the
+    // display's controller is asked for more, and none is here to answer. Without adaptive
+    // refresh iOS takes the panel for one that is always at its rate.
+    out[n++] = "CA_DISABLE_APT=1";
+  }
   return n;
 }
 
@@ -273,9 +282,8 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   ILOG(kLoad, "exec %s: fd0 %s", path_buf, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
   iosurface::reset();
   gpu::reset();
-  loader::reset_and_map_shared_cache("/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld");
-  if (strcmp(path_buf, "/usr/libexec/cc_fips_test") == 0)
-    loader::map_originals("/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld");
+  loader::reset_and_map_shared_cache(loader::shared_cache_dir());
+  if (strcmp(path_buf, "/usr/libexec/cc_fips_test") == 0) loader::map_originals(loader::shared_cache_dir());
   commpage::install();
   loader::Image exe;
   if (int e = loader::map_executable(path_buf, &exe)) {
@@ -455,7 +463,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   (void)sigmask;
   bool setexec = flags & 0x40;
   char** argv = copy_strings(a[3]);
-  const char* added[17];
+  const char* added[18];  // --guest-env's 16, the panel's two
   const int nadded = guest_env(gpath, added);
   char** envp = copy_strings(a[4], added, nadded);
   if (!spawn_container[0] && envp) {
@@ -525,7 +533,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   if (pa) {
     int count;
     memcpy(&count, reinterpret_cast<uint8_t*>(pa) + 4, 4);
-    for (int i = 0; i < count && i < 64; ++i) {
+    for (int i = 0; i < count && i < 4096; ++i) {  // a job with many services has hundreds (watch ports)
       const uint8_t* act = reinterpret_cast<const uint8_t*>(pa) + 8 + i * 24;
       int type, which;
       uint32_t port;
@@ -686,7 +694,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   char path_copy[1024];
   snprintf(path_copy, sizeof path_copy, "%s", gpath);
   char** argv = copy_strings(a[1]);
-  const char* added[17];
+  const char* added[18];  // --guest-env's 16, the panel's two
   const int nadded = guest_env(gpath, added);
   char** envp = copy_strings(a[2], added, nadded);
   // Other threads of the old image end with it (exec keeps only the calling thread).
@@ -754,7 +762,9 @@ bool container_of_pid(int32_t pid, char* out, size_t cap) {
 uint32_t persona_of_pid(int32_t pid) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
-  return p ? p->persona : kNoPersona;
+  if (!p) return kNoPersona;
+  if (p->persona == kNoPersona && !identity::phone()) return kSystemPersona;
+  return p->persona;
 }
 
 bool cred_of_pid(int32_t pid, Cred* out) {

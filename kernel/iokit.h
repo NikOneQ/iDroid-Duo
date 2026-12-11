@@ -25,6 +25,9 @@ bool set_panel(uint32_t width, uint32_t height, uint32_t ppi);
 
 // The hinge's angle in degrees as the system starts (0 folded, 180 flat). Before the first fork.
 void set_hinge(float degrees);
+// Before the first fork: the latest device motion, which the process that takes the host's
+// samples (backboardd) writes and the FastPath clients of every process (locationd) read.
+void init();
 
 // In a fork's child: the display's swaps are shown by a thread of the parent's.
 void reset_after_fork();

@@ -24,6 +24,7 @@ import java.net.URL;
 import java.util.Locale;
 
 /**
+ * (The Duo's build is another app than the project's: its releases are this fork's.)
  * New versions of the app: the project's latest release on GitHub (drafts and pre-releases
  * are not "latest"), compared with this one's version name. At a start (onLaunch) a newer one
  * is offered in a dialog, unless the user put it off (a day) or skipped it; the settings'
@@ -31,7 +32,7 @@ import java.util.Locale;
  * browser: Android installs it over this one (same signing key).
  */
 final class UpdateCheck {
-    static final String REPO = "tiann/iDroid";
+    static final String REPO = "NikOneQ/iDroid";
     private static final String API = "https://api.github.com/repos/" + REPO + "/releases/latest";
     private static final String PREFS = "update", SKIPPED = "skipped", LATER = "later-version", LATER_UNTIL = "later-until";
     private static final long LATER_FOR = 24 * 3600 * 1000L;
