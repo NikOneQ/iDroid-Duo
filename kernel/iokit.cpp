@@ -61,8 +61,16 @@ constexpr int32_t kIOReturnNoSpace = static_cast<int32_t>(0xe00002db);
 constexpr uint32_t kWrappedKeyMagic = 0x574b4449;  // 'IDKW': AppleKeyStore wrapped keys
 
 // The built-in panel the framebuffer service reports (defaults to iPhone14,7; overridden by --panel).
-uint32_t g_panel_width = 1170, g_panel_height = 2532, g_panel_ppi = 460;
-bool g_panel_on = true;  // as iBoot leaves it, showing the logo
+// The iPhone Duo has two, each on a display pipe of its own: the outer (disp0, the one --panel
+// sets) and the inner (dispsec), of which iOS shows one, or both as the phone unfolds.
+struct Panel {
+  uint32_t width, height, ppi;
+  bool on;  // as iBoot leaves it, showing the logo
+};
+constexpr int kPanels = 2;
+Panel g_panels[kPanels] = {{1398, 2034, 460, true}, {1878, 2670, 430, true}};
+// The panel the host shows and whose digitizer its touches go to.
+std::atomic<int> g_shown_panel{0};
 
 // ---- values (OSObject trees) ---------------------------------------------------------------
 
@@ -970,8 +978,8 @@ void present(uint32_t swap_id, uint32_t surface_id, bool by_host = false, bool* 
         tail_rows <= lay.alloc_size && row_bytes <= lay.alloc_size - tail_rows;
     if (!valid_layout) {
       ILOG(kMissing,
-           "framebuffer: swap %u surface %u invalid layout (%ux%u, bpe=%u, stride=%llu, planes=%u, elem=%ux%u, alloc=%llu)",
-           swap_id, surface_id, w, h, lay.bytes_per_element,
+           "framebuffer: swap %u surface %u invalid layout (%ux%u, format %#x, bpe=%u, stride=%llu, planes=%u, elem=%ux%u, alloc=%llu)",
+           swap_id, surface_id, w, h, lay.pixel_format, lay.bytes_per_element,
            static_cast<unsigned long long>(lay.bytes_per_row), lay.plane_count,
            lay.element_width, lay.element_height, static_cast<unsigned long long>(lay.alloc_size));
       iosurface::unhold(surface_id);
@@ -1009,6 +1017,7 @@ struct SwapEvent {
 struct Swap {
   uint32_t id = 0;
   uint32_t surface = 0;
+  int panel = 0;
   std::vector<SwapEvent> waits, signals;
   uint64_t queued_ms = 0;  // when SwapEnd gave it (--log frames)
   bool blank = false;      // no swap: the panel is turned off, and shows no surface
@@ -1056,7 +1065,7 @@ void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
 }
 
 void* show_swaps(void*) {
-  std::vector<SwapEvent> shown;  // the signals of the swap on the glass
+  std::vector<SwapEvent> shown_on[kPanels];  // the signals of the swap on each panel's glass
   bool settle = false;
   for (;;) {
     Swap swap;
@@ -1089,7 +1098,8 @@ void* show_swaps(void*) {
         ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", swap.id,
              (unsigned long long)e.name, (unsigned long long)e.value);
     bool copied = false;
-    if (swap.surface) present(swap.id, swap.surface, true, &copied);
+    std::vector<SwapEvent>& shown = shown_on[swap.panel];
+    if (swap.surface && swap.panel == g_shown_panel.load()) present(swap.id, swap.surface, true, &copied);
     if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ms);
     // The surfaces of the swap before are off the glass.
     for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
@@ -1132,7 +1142,7 @@ void swap_end(Swap swap) {
     // No thread of this process shows swaps (yet, or it was a fork's parent's).
     if (swap.waits.empty() && swap.signals.empty()) {
       hold.unlock();
-      if (swap.surface) present(swap.id, swap.surface);
+      if (swap.surface && swap.panel == g_shown_panel.load()) present(swap.id, swap.surface);
       return;
     }
     g_swaps.clear();
@@ -1140,7 +1150,7 @@ void swap_end(Swap swap) {
     if (create_host_thread(&thread, nullptr, show_swaps, nullptr) != 0) {
       logf("ikernel: no thread for the display's swaps (errno %d)", errno);
       hold.unlock();
-      if (swap.surface) present(swap.id, swap.surface);
+      if (swap.surface && swap.panel == g_shown_panel.load()) present(swap.id, swap.surface);
       return;
     }
     pthread_detach(thread);
@@ -1156,9 +1166,9 @@ void swap_end(Swap swap) {
 bool set_panel(uint32_t width, uint32_t height, uint32_t ppi) {
   if (width < 320 || width > 8192 || height < 320 || height > 8192 || ppi < 72 || ppi > 1000)
     return false;
-  g_panel_width = width & ~1u;
-  g_panel_height = height & ~1u;
-  g_panel_ppi = ppi;
+  g_panels[0].width = width & ~1u;
+  g_panels[0].height = height & ~1u;
+  g_panels[0].ppi = ppi;
   return true;
 }
 
@@ -1348,8 +1358,9 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   // A contact that begins at the rim of the sensor is a finger coming in over the edge
   // of the glass; the sensor says so, and edge swipes (Home, Control Center, back) are
   // only recognized for touches that began that way. 2 mm of the panel count as the rim.
-  const float rim_x = 2.0f / 25.4f * g_panel_ppi / g_panel_width;
-  const float rim_y = 2.0f / 25.4f * g_panel_ppi / g_panel_height;
+  const Panel& touched = g_panels[g_shown_panel.load()];
+  const float rim_x = 2.0f / 25.4f * touched.ppi / touched.width;
+  const float rim_y = 2.0f / 25.4f * touched.ppi / touched.height;
   // The sensor keeps saying so for every report of that contact, to its lift: UIKit's edge pan
   // recognizers read the flag from each sample, and one that needs some travel before it
   // begins (the Home gesture from the bottom edge) fails on moves without it.
@@ -2012,20 +2023,30 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       } else if (cls == "IOMobileFramebufferShim") {
         // The built-in panel (defaults to iPhone14,7: 1170 x 2532 at 460 ppi; overridden by --panel).
         // Everything else answers success with zeros.
+        const int which = g_nodes[cn.node].name == "dispsec" ? 1 : 0;
+        Panel& panel = g_panels[which];
         if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
-          oscal[0] = g_panel_width;
-          oscal[1] = g_panel_height;
+          oscal[0] = panel.width;
+          oscal[1] = panel.height;
         } else if (selector == 28 && scalar_out >= 1) {  // GetDotPitch
-          oscal[0] = g_panel_ppi;
+          oscal[0] = panel.ppi;
         } else if (selector == 29 && inband_out >= 8) {  // GetDisplayArea: mm, two floats
-          float mm[2] = {g_panel_width * 25.4f / g_panel_ppi, g_panel_height * 25.4f / g_panel_ppi};
+          float mm[2] = {panel.width * 25.4f / panel.ppi, panel.height * 25.4f / panel.ppi};
           memcpy(obytes.data(), mm, 8);
         } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
-          g_panel_on = scalars[0] != 0;
-          hostlink::power(g_panel_on);
-          if (!g_panel_on) swaps_blank();
+          panel.on = scalars[0] != 0;
+          logf("ikernel: panel %d (%ux%u) %s", which, panel.width, panel.height, panel.on ? "on" : "off");
+          // One that goes off while the other is on: the host shows the other.
+          if (!panel.on && g_panels[1 - which].on && g_shown_panel.load() == which) g_shown_panel = 1 - which;
+          if (panel.on && !g_panels[1 - which].on) g_shown_panel = which;
+          if (g_shown_panel.load() == which) {
+            hostlink::power(panel.on);
+            if (!panel.on) swaps_blank();
+          }
         } else if (selector == 25 && scalar_out >= 1) {  // GetPowerState
-          oscal[0] = g_panel_on;
+          oscal[0] = panel.on;
+        } else if (selector == 18 && scalar_out >= 1) {  // IsMainDisplay
+          oscal[0] = which == 0;
         } else if (selector == 4 && scalar_out >= 1) {  // SwapBegin -> swap id
           static uint32_t swap_id = 0;
           oscal[0] = ++swap_id;
@@ -2063,6 +2084,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               if (uint64_t name = swap_event_name(ports[1])) swap.signals.push_back({name, values[1]});
             }
           }
+          swap.panel = which;
           swap_end(std::move(swap));
         }
       } else if (conforms(g_nodes[cn.node], "AppleSMC")) {

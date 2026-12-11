@@ -33,8 +33,8 @@ final class FirmwareInstall {
      * like): the System volume and the cryptex are what take the time. The two sizes are
      * this firmware's (FirmwareDownload's build).
      */
-    private static final String[] STEPS = {"system", "cryptex", "cache", "registry", "data"};
-    private static final long[] WEIGHTS = {14_487_942_246L, 7_641_786_443L, 1_500_000_000L, 10_000_000L, 300_000_000L};
+    private static final String[] STEPS = {"system", "cryptex", "cache", "programs", "registry", "data"};
+    private static final long[] WEIGHTS = {16_000_000_000L, 7_500_023_477L, 1_500_000_000L, 300_000_000L, 10_000_000L, 300_000_000L};
     static final long TOTAL;
     static long total() { return TOTAL; }
     static {
@@ -168,7 +168,7 @@ final class FirmwareInstall {
             process = null;
             if (socketPath != null) socketPath.delete();
             if (local != null) {
-                new File(FirmwareDownload.dir(context), "DeviceTree.d27ap.im4p.local").delete();
+                new File(FirmwareDownload.dir(context), "DeviceTree.v68ap.im4p.local").delete();
                 if (status.phase != Phase.DONE) deleteTree(staging);
             }
         }

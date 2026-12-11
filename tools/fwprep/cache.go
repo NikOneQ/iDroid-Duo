@@ -62,6 +62,10 @@ var codePatches = []codePatch{
 	{0x18428D57C, []uint32{insnNop}, []uint32{branch(0x18428D57C, 0x1845F3BCC)}},
 	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
 	{0x18463BC0C, nil, []uint32{0xD2800000, 0xD65F03C0}},
+	// CADeviceSupportsUniversalCompression(): no. The GPU here has none of Apple's, and with it
+	// the A20's window server composites into a compressed two-plane framebuffer (b3a8)
+	// whatever CAEnableDeepFramebuffer says (IOMFBDisplay::framebuffer_pixel_format).
+	{0x1842D85B4, nil, []uint32{0x52800000, 0xD65F03C0}},
 }
 
 var le = binary.LittleEndian

@@ -45,9 +45,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * keeps moving) the Home Screen is there.
  */
 final class PanelView extends SurfaceView implements SurfaceHolder.Callback, PanelLink.Listener {
-    /** The panel's shape until the first frame says otherwise (iPhone14,7). */
     private volatile int requestedHz;
-    private static final float DEFAULT_ASPECT = 1170f / 2532f;
+    /** The panel's shape until the first frame says otherwise: the one iOS booted with. */
+    private volatile float aspect = PanelConfig.OUTER.aspect();
     private static final int MAX_FINGERS = 5;
     /** How near the top or bottom edge, in mm of this screen's glass, a finger comes down to be taken for one coming in over it. */
     private static final float RIM_MM = 5f;
@@ -116,6 +116,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         status = line;
         statusDetail = detail;
         draw();
+    }
+
+    /** iOS is up, or coming up, on this panel. */
+    void setPanel(PanelConfig panel) {
+        aspect = panel.aspect();
+        post(() -> {
+            if (getWidth() > 0) layoutScreen(getWidth(), getHeight());
+            draw();
+        });
     }
 
     void setLink(PanelLink link) {
@@ -202,7 +211,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** The panel's rectangle: as large as fits, in the middle. */
     private void layoutScreen(int width, int height) {
-        float aspect = DEFAULT_ASPECT;
+        float aspect = this.aspect;
         synchronized (lock) {
             if (frame != null) aspect = (float) frame.getWidth() / frame.getHeight();
         }
