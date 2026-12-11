@@ -66,6 +66,11 @@ var codePatches = []codePatch{
 	// the A20's window server composites into a compressed two-plane framebuffer (b3a8)
 	// whatever CAEnableDeepFramebuffer says (IOMFBDisplay::framebuffer_pixel_format).
 	{0x1842D85B4, nil, []uint32{0x52800000, 0xD65F03C0}},
+	// CARenderServerCreateSnapshots(): BGRA, also where the client asks for a wide one. That is
+	// a deep surface (b3a8) whatever CAEnableDeepFramebuffer says, its alpha in a plane of its
+	// own, with which metal2vulkan does not blend: the window server ended as SpringBoard took
+	// the picture behind Control Center on the inner panel.
+	{0x18441F954, []uint32{0x340001E0}, []uint32{branch(0x18441F954, 0x18441F990)}},
 }
 
 var le = binary.LittleEndian
