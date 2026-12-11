@@ -178,7 +178,10 @@ func stubCache(dir string) (made, left int, err error) {
 				if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
 					return nil
 				}
-				maps = plainMappings(b) // (the kept file's lie over the cache's own)
+				var err error
+				if maps, err = plainMappings(b); err != nil { // (the kept file's lie over the cache's own)
+					return err
+				}
 				for _, m := range maps {
 					if m.initp&4 != 0 {
 						s, l := findCSSC(b, m)
@@ -384,7 +387,11 @@ func keepOriginals(dir string, o Options) error {
 			if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
 				return nil
 			}
-			for _, m := range plainMappings(b) {
+			maps, err := plainMappings(b)
+			if err != nil {
+				return err
+			}
+			for _, m := range maps {
 				if m.initp&4 == 0 {
 					continue
 				}

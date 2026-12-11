@@ -24,12 +24,16 @@ func rewriteCmd(args []string) error {
 			if !strings.HasPrefix(string(b[:7]), "dyld_v1") || filepath.Ext(p) == ".kept" {
 				return nil
 			}
-			for _, m := range plainMappings(b) {
+			maps, err := plainMappings(b)
+			if err != nil {
+				return err
+			}
+			for _, m := range maps {
 				if m.initp&4 != 0 {
 					rewriteCode(b, m, o)
 				}
 			}
-			_, err := applyCodePatches(b)
+			_, err = applyCodePatches(b)
 			return err
 		}); err != nil {
 			return err

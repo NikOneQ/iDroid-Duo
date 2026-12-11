@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v7-duo5\n"
+const launchdPruneVersion = "p1-2-v8-duo7\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -28,9 +28,6 @@ const launchdPruneVersion = "p1-2-v7-duo5\n"
 // (bluetoothd, wifid, WirelessRadioManager, PerfPowerServices, seld, aonsensed,
 // biometrickitd.pearl, mobileactivationd, manageddeviced, sleepd) are intentionally NOT here.
 var launchdDisabledLabels = []string{
-	// Hearing aids: it looks for the Bluetooth daemon's service, which is not there, again at
-	// once each time, and launchd answers: a processor and a half kept busy for as long as iOS runs.
-	"com.apple.accessibility.heard",
 	// Absent SEP DRM, IOWatchdog, NVMe panic dump, CoreDevice TCP pairing.
 	"com.apple.fairplayd.H2",
 	"com.apple.watchdogd",
@@ -50,6 +47,12 @@ var launchdDisabledLabels = []string{
 	"com.apple.nanotimekitcompaniond",
 	"com.apple.watchpresenced",
 	"com.apple.visioncompaniond",
+
+	// Hearing accessibility (Live Listen, hearing modes of AirPods and hearing devices): heard
+	// talks to audioaccessoryd's com.apple.HearingModeService (cloudpaird, pruned below, which
+	// without Bluetooth spins itself), reconnecting without pause while it is missing, and holds
+	// launchd and itself busy and the interface stalled.
+	"com.apple.accessibility.heard",
 
 	// Hardware / firmware / accessory / UWB / NFC / camera ISP updaters absent on Android.
 	"com.apple.iomfb_bics_daemon",
@@ -84,7 +87,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.OTACrashCopier",
 	"com.apple.mobile.softwareupdated",
 	"com.apple.DumpBasebandCrash",
-	"com.apple.mobile.lockdown",
 	"com.apple.terminusd",
 
 	// Pure telemetry, analytics, and diagnostic uploaders.
@@ -265,13 +267,17 @@ var launchdDisabledLabels = []string{
 //	for as long as iOS runs.
 //	com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
 //	the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
-//	RenderBox draws them on the CPU, RB_DISABLE_GPU=1). Started on demand only (no RunAtLoad).
+//	RenderBox draws them on the CPU, RB_DISABLE_GPU=1). It keeps its eager RunAtLoad: see
+//	launchdEagerLabels.
 //	com.apple.locationd: CoreMotion's daemon. It serves apps' device motion (from the
 //	device motion HID service) and tells backboardd's orientation manager which way up the
 //	phone is held (from the device orientation one): without it the screen never turns with
 //	the phone and the Level does not move.
 //	It also reads the hinge (kernel/iokit.cpp, hinge_event) and gives SpringBoard the angle,
 //	by which iOS turns from one panel to the other.
+//	com.apple.mobile.lockdown: lockdownd keeps the device's name (DeviceName in its
+//	data_ark.plist); Settings' About > Name sets it over /var/run/lockdown.sock, the local
+//	socket launchd makes for it, and without it a new name is not kept.
 var launchdReenabledLabels = []string{
 	"com.apple.locationd",
 	"com.apple.videocodecd",
@@ -281,6 +287,7 @@ var launchdReenabledLabels = []string{
 	"com.apple.assistantd",
 	"com.apple.chronod",
 	"com.apple.locationd",
+	"com.apple.mobile.lockdown",
 }
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
@@ -294,6 +301,21 @@ var launchdReenabledLabels = []string{
 // panel to the other. The default is a still one instead (defaultWallpaper, data.go).
 var launchdDisabledAppExtensions = []string{
 	"/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex",
+}
+
+// Daemons that keep their eager RunAtLoad through the prune. A client that asks for a Mach
+// service launchd only starts on demand gets an answer only if launchd can start it then;
+// the ones here are asked for before anything else is running that could.
+//
+//	com.apple.chronod: CHSIntentReference, which every Control widget builds while SpringBoard
+//	asks for its first entry (WidgetKit/ControlAction.swift:58). With chronod on demand, the
+//	initializer returns nil with no error to carry - "Can't create CHSIntentReference from
+//	StartTimerControlIntent: nilError" - and the widget traps at the same pc as the others:
+//	CalculatorWidget, BarcodeScannerWidgetExtension, WorldClockWidget and
+//	LauncherControlExtension, three rounds of four, and the Home Screen never gets an entry
+//	(issue #342, a Xiaomi 15 and a Galaxy S23 Ultra with the same twelve traps).
+var launchdEagerLabels = map[string]bool{
+	"com.apple.chronod": true,
 }
 
 // Core system daemons whose launchd.plist definitions stay completely untouched (eager
@@ -469,7 +491,7 @@ func pruneLaunchdDocFor(doc map[string]any, watch bool) {
 				continue
 			}
 			label, _ := job["Label"].(string)
-			if launchdCoreKeepLabels[label] || (watch && watchKeepLabels[label]) {
+			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) {
 				continue
 			}
 			if disabled[label] {

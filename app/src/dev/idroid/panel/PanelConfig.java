@@ -40,12 +40,13 @@ enum PanelConfig {
         return INNER.width + "x" + INNER.height;
     }
 
-    /** A point of the panel as it is shown (0..1), in the picture iOS gives. */
+    // A touch goes to iOS where it is on the panel as it is shown: iOS knows that the inner panel
+    // lies on its side and turns the touches itself (tools/fwprep/cache.go, DisplayRotation).
     float x(float shownX, float shownY) {
-        return turned ? shownY : shownX;
+        return shownX;
     }
 
     float y(float shownX, float shownY) {
-        return turned ? 1 - shownX : shownY;
+        return shownY;
     }
 }

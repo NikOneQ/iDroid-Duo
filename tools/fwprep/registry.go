@@ -526,6 +526,12 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// The iPhone Duo has two panels, the inner on dispsec. IOMobileFramebuffer.framework counts the
 	// tree's display pipes and waits for a framebuffer on each, so the external one goes.
 	drop(tree, "dispext0")
+	// A panel of sRGB: what iOS makes of a P3 one is drawn in ten bits with the alpha in a plane
+	// of its own (b3a8), with which the GPU's host does not blend where Core Animation clips to a
+	// rounded rectangle, and the window server ends. The host shows eight bits either way.
+	if n := nodeWith(tree, "artwork-display-gamut"); n != nil && !watch {
+		n.props.set("artwork-display-gamut", vData("sRGB\x00"))
+	}
 	for i, pipe := range []string{"disp0", "dispsec"} {
 		if n := find(tree, pipe); n != nil {
 			props := vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
@@ -629,6 +635,19 @@ func hidService(id *ids, name, product string, page, usage uint64, extra vDict) 
 // itself, as locationd looks it up: device motion on Apple's motion page (whose latest sample
 // locationd reads through IOHIDLib's FastPath) and the sensor page's device orientation. All
 // fed by the host's sensors.
+// nodeWith is the first node of the tree that has the property.
+func nodeWith(n *regNode, prop string) *regNode {
+	if v, _ := n.props.get(prop); v != nil {
+		return n
+	}
+	for _, c := range n.children {
+		if r := nodeWith(c, prop); r != nil {
+			return r
+		}
+	}
+	return nil
+}
+
 func motionServices(id *ids) []*regNode {
 	return []*regNode{hidService(id, "accel", "Accelerometer", 0xFF00, 0x03, nil),
 		hidService(id, "gyro", "Gyro", 0xFF00, 0x09, nil),
@@ -731,7 +750,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "5-duo8\n"
+const registryVersion = "5-duo9\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
