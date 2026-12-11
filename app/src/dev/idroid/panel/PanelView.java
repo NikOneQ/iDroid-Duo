@@ -681,6 +681,39 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return -1;
     }
 
+    /** The finger that came in over the bottom edge alone, or -1 (main thread). */
+    private int homeFinger = -1;
+    /** Android held that finger's touches back until it knew whose they are, and gave them all at once. */
+    private boolean homeHeld;
+    private static final long HELD_MS = 50;
+    /** Where the swipe Home that Android took ends, of the panel's height, and how long it takes there. */
+    private static final float HOME_TO_Y = 0.45f;
+    private static final int HOME_STEPS = 14;
+
+    /**
+     * Android keeps the strip at the bottom of the screen for its own swipe Home, also from an
+     * app that hides its bars: the finger is taken away (a cancel) once it has moved up a little,
+     * and iOS's swipe Home ended there. Its finger goes on up from where it was and lifts. One UI
+     * rather holds the touches back and gives the app all of them as the finger lifts (homeHeld).
+     */
+    private void finishHome(int f) {
+        pointerOfFinger[f] = SYNTHETIC;
+        homeFinger = -1;
+        final float x = fingerX[f], from = fingerY[f];
+        for (int n = 1; n <= HOME_STEPS; ++n) {
+            final int step = n;
+            postDelayed(() -> {
+                if (pointerOfFinger[f] != SYNTHETIC) return;
+                fingerY[f] = from + Math.min(0, HOME_TO_Y - from) * step / HOME_STEPS;
+                touch(0, f, PanelLink.MOVE, x, fingerY[f]);
+                if (step == HOME_STEPS) {
+                    touch(0, f, PanelLink.UP, x, fingerY[f]);
+                    pointerOfFinger[f] = -1;
+                }
+            }, n * 8L);
+        }
+    }
+
     /** When a touch sample was taken, on the monotonic clock: what iOS takes a finger's speed from. */
     private static long timeOf(MotionEvent e) {
         return android.os.Build.VERSION.SDK_INT >= 34 ? e.getEventTimeNanos() : e.getEventTime() * 1000000L;
@@ -871,10 +904,16 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex();
                 int f = fingerOf(e.getPointerId(i), true);
-                if (f >= 0) send(timeOf(e), f, PanelLink.DOWN, e.getX(i), atRim(e.getY(i)));
+                if (f >= 0) {
+                    float y = atRim(e.getY(i));
+                    synchronized (lock) { homeFinger = e.getPointerCount() == 1 && y >= screen.bottom ? f : -1; }
+                    homeHeld = f == homeFinger && SystemClock.uptimeMillis() - e.getEventTime() > HELD_MS;
+                    send(homeHeld ? 0 : timeOf(e), f, PanelLink.DOWN, e.getX(i), y);
+                }
                 break;
             }
             case MotionEvent.ACTION_MOVE:
+                if (homeHeld && homeFinger >= 0) break;  // all of it is in the past: the lift tells
                 // Every sample the system batched, so fast swipes keep their shape, each with
                 // its own time and in the order of those: they all arrive in one moment.
                 for (int h = 0; h <= e.getHistorySize(); ++h) {
@@ -892,7 +931,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             case MotionEvent.ACTION_POINTER_UP: {
                 int i = e.getActionIndex();
                 int f = fingerOf(e.getPointerId(i), false);
-                if (f >= 0) {
+                if (f >= 0 && f == homeFinger && homeHeld && e.getY(i) < screen.bottom - screen.height() * 0.08f) {
+                    finishHome(f);
+                } else if (f >= 0) {
                     send(timeOf(e), f, PanelLink.UP, e.getX(i), e.getY(i));
                     pointerOfFinger[f] = -1;
                 }
@@ -901,7 +942,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             case MotionEvent.ACTION_CANCEL:
                 for (int i = 0; i < e.getPointerCount(); ++i) {
                     int f = fingerOf(e.getPointerId(i), false);
-                    if (f >= 0) {
+                    if (f >= 0 && f == homeFinger && fingerY[f] < 1f) {
+                        finishHome(f);
+                    } else if (f >= 0) {
                         send(timeOf(e), f, PanelLink.CANCEL, e.getX(i), e.getY(i));
                         pointerOfFinger[f] = -1;
                     }
