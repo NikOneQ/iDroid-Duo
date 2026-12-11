@@ -79,6 +79,9 @@ enum Op : uint32_t {
   // The surface in[0] is gone from every process: returns once no block names its pages, so
   // they may be another surface's. kIOReturnTimeout where one still does. Of no client.
   kSurfaceGone = 14,
+  // A finger is on the panel: frames are about to come, and the GPU's clock had better be up
+  // before the first (gpu/host/gpu_clock.hpp). Of no client.
+  kTouched = 15,
 };
 
 struct Request {

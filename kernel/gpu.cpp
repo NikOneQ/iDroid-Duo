@@ -811,6 +811,16 @@ bool surface_ram(int* fd, uint64_t* size) {
 
 void surface_lock(uint32_t id, bool read_only) { any_call(gpulink::kSurfaceLock, {id, read_only ? 1u : 0u}); }
 
+void touched() {
+  static std::atomic<uint64_t> last{0};  // milliseconds
+  timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  const uint64_t now = static_cast<uint64_t>(ts.tv_sec) * 1000 + static_cast<uint64_t>(ts.tv_nsec) / 1000000;
+  if (now - last.load(std::memory_order_relaxed) < 100) return;
+  last.store(now, std::memory_order_relaxed);
+  any_call(gpulink::kTouched, {});
+}
+
 bool surface_gone(uint32_t id) { return any_call(gpulink::kSurfaceGone, {id}) == 0; }
 
 }  // namespace idroid::gpu

@@ -86,6 +86,10 @@ void event_signal(uint64_t name, uint64_t value);
 // again though it is what the screen shows.
 bool present_surface(uint32_t surface, bool* copied = nullptr);
 
+// A finger came down on the panel or moves on it: the host raises the GPU's clock for the frames
+// that follow. Costs nothing to say often: it passes one on every 100 ms.
+void touched();
+
 // ---- surfaces in place (with a host) -------------------------------------------------------------
 //
 // The GPU works on an IOSurface's own pages where they are bytes of the host's surface RAM, one

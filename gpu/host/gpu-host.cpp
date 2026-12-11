@@ -88,6 +88,7 @@
 #include "gpu_link.h"
 
 #include "display_out.hpp"
+#include "gpu_clock.hpp"
 
 // SIGUSR2: every thread's frames (module + offset), for a call that never comes back from the
 // library or the driver. Each thread writes its own, one at a time.
@@ -203,6 +204,7 @@ struct Record {
 constexpr uint32_t kRecordMagic = 0x56444749;
 
 bool g_verbose = false;
+GpuClock g_gpu_clock;  // --hold-clock
 bool g_trace = false;  // --trace: a line for each command buffer the GPU completed, with what it holds
 bool g_trace_draws = false;  // --trace-draws: --trace, with each render pass's fragment functions
 bool g_batch = true;  // --no-batch: the bundle's messages one a call, as before SubmitBatch
@@ -499,7 +501,11 @@ class Host {
           break;
         case gpulink::kPresent:
           rp.scalars_out = 1;
+          if (rq.in[0]) g_gpu_clock.presented();
           rp.result = present(static_cast<uint32_t>(rq.in[0]), &rp.out[0]);
+          break;
+        case gpulink::kTouched:
+          g_gpu_clock.touched();
           break;
         case gpulink::kSurfaceRam:
           if (!surfaces_in_place_) {
@@ -2944,6 +2950,8 @@ int main(int argc, char** argv) {
       arg++;
     } else if (!strcmp(argv[arg], "--surface-ram") && arg + 1 < argc) {
       surface_ram_mib = strtoull(argv[++arg], nullptr, 0);
+    } else if (!strcmp(argv[arg], "--hold-clock")) {
+      g_gpu_clock.start();
     } else if (!strcmp(argv[arg], "--trace")) {
       g_trace = g_verbose = true;
     } else if (!strcmp(argv[arg], "--trace-draws")) {
@@ -2973,6 +2981,7 @@ int main(int argc, char** argv) {
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
+            "  --hold-clock     keep an Adreno at its highest clock while the picture moves\n"
             "  --trace          -v, and a line for each command buffer the GPU completed: when it ran, how\n"
             "                   long, its encoders, each render pass's first colour, load, store and draws\n"
             "  --trace-draws    --trace, and in each render pass the fragment function of every pipeline\n"

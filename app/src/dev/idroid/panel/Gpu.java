@@ -90,6 +90,7 @@ final class Gpu {
                 cmd.addAll(driver(c, turnip));
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
+                cmd.add("--hold-clock");
                 // The pictures are of one size, the larger of the Duo's two panels (PanelConfig).
                 if (Device.current(c) != Device.WATCH) Collections.addAll(cmd, "--mode", PanelConfig.mode());
                 Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so", SOCKET);
@@ -284,17 +285,26 @@ final class Gpu {
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
         if (!cameraProvider.isFile())
             Collections.addAll(o, "--gpu-not", "cameracaptured");
+        // SwiftUI draws with the GPU, but for the widgets of the Home Screen: their pictures,
+        // which these programs make once for SpringBoard to show, come out black.
+        for (String w : new String[]{"Default", "Activities", "CarPlay", "Snapshots", "StandBy", "WatchFaces"})
+            Collections.addAll(o, "--gpu-not", "WidgetRenderer_" + w);
         Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
-                "--guest-env", "RB_DISABLE_GPU=1",
                 "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
                 "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
         // iOS draws as often as this screen refreshes at its fastest.
+        int fastest = fastest(c);
+        if (fastest > 60) Collections.addAll(o, "--refresh", String.valueOf(fastest));
+        return o;
+    }
+
+    /** How often the screen refreshes at its fastest, a second. */
+    private static int fastest(Context c) {
         float fastest = 0;
         Display d = c.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         if (d != null) for (Display.Mode m : d.getSupportedModes()) fastest = Math.max(fastest, m.getRefreshRate());
-        if (Math.round(fastest) > 60) Collections.addAll(o, "--refresh", String.valueOf(Math.round(fastest)));
-        return o;
+        return Math.round(fastest);
     }
 
     /** The bundle's files (those under `from` in the package) into `to`, where they differ; false where the package has none. */

@@ -1895,6 +1895,7 @@ void input_from_host(const hostlink::Input& in) {
       f.source = in.source;
     } else if (f.source != in.source) return;
     touch_from_host(*d, in.a, in.b, in.x, in.y, in.time_ns);
+    gpu::touched();
   } else if (in.kind == hostlink::Input::kKey) {
     if (HidService* d = hid_service_for(kUsagePageConsumer, kUsageConsumerControl)) key_from_host(*d, in.a >> 16, in.a & 0xffff, in.b != 0);
   } else if (in.kind == hostlink::Input::kWheel) {
