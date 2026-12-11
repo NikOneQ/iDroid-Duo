@@ -234,6 +234,26 @@ def main(argv):
             for w, h, seq, px in kept[::every]:
                 write_png(f"{out}/frame-{seq:05d}.png", w, h, px)
             print(f"{out}: {len(kept)} frames, {len(kept[::every])} saved")
+        elif cmd == "panel":  # panel 0|1: which of the Duo's panels the link shows
+            s.sendall(struct.pack("<5I", 0x53504449, int(argv[i + 1]), 0, 0, 0))
+            acted = True
+            i += 2
+        elif cmd == "hinge":  # hinge FROM TO [seconds]: the angle, in degrees
+            a, b = float(argv[i + 1]), float(argv[i + 2])
+            i += 3
+            dur = 0.5
+            if i < len(argv) and argv[i].replace(".", "").isdigit():
+                dur = float(argv[i])
+                i += 1
+            steps = max(2, int(dur * 100))
+            for k in range(1, steps + 1):
+                time.sleep(dur / steps)
+                v = (b - a) / dur if k < steps else 0.0
+                s.sendall(struct.pack("<I2f2I", 0x4E484449, a + (b - a) * k / steps, v, 0, 0))
+            acted = True
+        elif cmd == "hingeraw":  # hingeraw ANGLE VELOCITY STATE PHASE
+            s.sendall(struct.pack("<I2f2I", 0x4E484449, float(argv[i + 1]), float(argv[i + 2]), int(argv[i + 3]), int(argv[i + 4])))
+            i += 5
         elif cmd == "sleep":
             time.sleep(float(argv[i + 1]))
             i += 2

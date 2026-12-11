@@ -1003,7 +1003,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return host(r);
     }
     case B_writev: case B_writev_nocancel: {
-      if (log_on(Log::kTrap) && (a[0] == 1 || a[0] == 2)) {
+      if ((log_on(Log::kTrap) || log_on(Log::kMissing)) && (a[0] == 1 || a[0] == 2)) {
         const iovec* v = gp<iovec>(a[1]);
         for (int k = 0; k < static_cast<int>(a[2]) && k < 8; ++k) {
           char t[600];

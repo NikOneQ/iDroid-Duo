@@ -37,6 +37,8 @@ constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
 constexpr uint32_t kPowerMagic = 0x57504449;  // 'IDPW'
 constexpr uint32_t kTouchMagic = 0x43544449;  // 'IDTC'
 constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
+constexpr uint32_t kHingeMagic = 0x4e484449;  // 'IDHN'
+constexpr uint32_t kPanelMagic = 0x53504449;  // 'IDPS'
 constexpr uint32_t kTimeMagic = 0x4d544449;   // 'IDTM'
 constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
 
@@ -94,6 +96,15 @@ void* touch_main(void* arg) {
       memcpy(&in.x, &w[2], 4);
       memcpy(&in.y, &w[3], 4);
       in.time_ns = at;
+    } else if (magic == kHingeMagic) {
+      in.kind = Input::kHinge;
+      memcpy(&in.x, &w[0], 4);
+      memcpy(&in.y, &w[1], 4);
+      in.a = w[2];
+      in.b = w[3];
+    } else if (magic == kPanelMagic) {
+      in.kind = Input::kPanel;
+      in.a = w[0];
     } else if (magic == kTimeMagic) {
       memcpy(&at, &w[0], 8);
       continue;

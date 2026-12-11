@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v6\n"
+const launchdPruneVersion = "p1-2-v6-duo3\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -182,8 +182,7 @@ var launchdDisabledLabels = []string{
 	"com.apple.seserviced",
 	"com.apple.frauddefensed",
 
-	// Location / Routine / Find My / Maps Push / Health.
-	"com.apple.locationd",
+	// Routine / Find My / Maps Push / Health.
 	"com.apple.routined",
 	"com.apple.Maps.mapspushd",
 	"com.apple.findmy.findmylocated",
@@ -246,25 +245,28 @@ var launchdDisabledLabels = []string{
 // Daemons an earlier prune disabled that apps turned out to need: disableDaemons takes them
 // out of disabled.plist again on roots that have them there.
 //
-//	com.apple.videocodecd: VideoToolbox's decompression sessions. Without it mediaplaybackd
-//	crashes at its first video (FigXPCRemoteClientCreateSecondaryConnection on the missing
-//	com.apple.coremedia.videocodecd.decompressionsession.xpc) and launchd restarts it every
-//	10 s, so an app playing a video through AVPlayer waits on it: Sneaky Sasquatch's two intro
-//	videos kept the screen black for about 25 s.
-//	com.apple.nanoregistryd, com.apple.nanoregistrylaunchd: NanoRegistry. On the first boot of
-//	a Data volume profiled sets TCC overrides while SpringBoard waits for its migration, and
-//	tccd asks NanoRegistry for the paired devices: with the daemon gone tccd never answers,
-//	and the boot stays on the Apple logo (issue #43).
-//	com.apple.dasd: the Duet activity scheduler. PosterBoard makes its poster store (and with it
-//	the Home Screen's wallpaper) in a task dasd runs: without it a new Data volume has no
-//	wallpaper, ever.
-//	com.apple.assistantd: Siri's daemon. Without it the Spotlight app is told again and again
-//	that dictation's availability changed, and asks again each time: a processor kept busy
-//	for as long as iOS runs.
-//	com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
-//	the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
-//	RenderBox draws them on the CPU, RB_DISABLE_GPU=1). Started on demand only (no RunAtLoad).
+//		com.apple.videocodecd: VideoToolbox's decompression sessions. Without it mediaplaybackd
+//		crashes at its first video (FigXPCRemoteClientCreateSecondaryConnection on the missing
+//		com.apple.coremedia.videocodecd.decompressionsession.xpc) and launchd restarts it every
+//		10 s, so an app playing a video through AVPlayer waits on it: Sneaky Sasquatch's two intro
+//		videos kept the screen black for about 25 s.
+//		com.apple.nanoregistryd, com.apple.nanoregistrylaunchd: NanoRegistry. On the first boot of
+//		a Data volume profiled sets TCC overrides while SpringBoard waits for its migration, and
+//		tccd asks NanoRegistry for the paired devices: with the daemon gone tccd never answers,
+//		and the boot stays on the Apple logo (issue #43).
+//		com.apple.dasd: the Duet activity scheduler. PosterBoard makes its poster store (and with it
+//		the Home Screen's wallpaper) in a task dasd runs: without it a new Data volume has no
+//		wallpaper, ever.
+//		com.apple.assistantd: Siri's daemon. Without it the Spotlight app is told again and again
+//		that dictation's availability changed, and asks again each time: a processor kept busy
+//		for as long as iOS runs.
+//		com.apple.chronod: WidgetKit's timelines. Without it no widget has an entry to draw, and
+//		the Home Screen's and Today View's widgets stay blank (the GPU is not the cause: SwiftUI's
+//		RenderBox draws them on the CPU, RB_DISABLE_GPU=1). Started on demand only (no RunAtLoad).
+//	  com.apple.locationd: CoreMotion's daemon. It reads the hinge (kernel/iokit.cpp,
+//	  hinge_event) and gives SpringBoard the angle, by which iOS turns from one panel to the other.
 var launchdReenabledLabels = []string{
+	"com.apple.locationd",
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
 	"com.apple.nanoregistrylaunchd",
@@ -278,8 +280,13 @@ var launchdReenabledLabels = []string{
 // one other than MercuryPosterExtension; with that poster's extension gone from the table the
 // Home Screen has no wallpaper (and a folder's backdrop, drawn from it, is blank). Keeping them
 // costs some boot time where PosterBoard starts them. The auto-removable proxy apps stay aside
-// (data.go).
-var launchdDisabledAppExtensions = []string{}
+// (data.go). One on the iPhone Duo: its live wallpaper (Mercury's V68 scene), whose shaders
+// metal2vulkan does not take (ProgramScopeResource), so that its extension ends each time
+// PosterBoard starts it, forever, and SpringBoard waits for its picture where it turns from one
+// panel to the other. The default is a still one instead (defaultWallpaper, data.go).
+var launchdDisabledAppExtensions = []string{
+	"/System/Library/ExtensionKit/Extensions/MercuryPosterExtension.appex",
+}
 
 // Core system daemons whose launchd.plist definitions stay completely untouched (eager
 // RunAtLoad/KeepAlive/LaunchEvents preserved). Includes hardware-adjacent daemons whose

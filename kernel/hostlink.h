@@ -20,6 +20,10 @@
 //     sees them bunched, and a finger's speed is taken from the times. 0, and a client
 //     that never says: each happened when it arrived;
 //   a button change: u32 'IDKY', u32 HID usage page, u32 usage, u32 down, u32 0;
+//   the hinge moved: u32 'IDHN', f32 angle in degrees (0 folded, 180 flat), f32 degrees a second,
+//     u32 state and u32 phase as iOS's event has them (0: worked out from the two);
+//   which panel it shows (a development tool; iOS's own choice otherwise): u32 'IDPS', u32 0 outer
+//     or 1 inner, then zeros;
 //   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
 //     itself (the display link, kernel/display_link.h), which the app that shows those has
 //     no use for. With u32 0, every picture again.
@@ -52,10 +56,10 @@ extern int g_port;        // --panel-port; 0: no socket
 extern int g_refresh_hz;  // --refresh: the panel's refresh rate
 
 struct Input {
-  enum Kind : uint32_t { kTouch, kKey, kDisconnected } kind;
+  enum Kind : uint32_t { kTouch, kKey, kDisconnected, kHinge, kPanel } kind;
   int source;  // panel connection that owns the contact until lift or disconnect
   uint32_t a, b;  // touch: finger, phase; key: usage page << 16 | usage, down
-  float x, y;     // touch
+  float x, y;     // touch; hinge: angle, velocity
   uint64_t time_ns;  // touch: when, on the host's monotonic clock (0: now)
 };
 using InputSink = void (*)(const Input&);

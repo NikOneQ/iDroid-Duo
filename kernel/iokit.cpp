@@ -12,6 +12,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstddef>
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -71,6 +72,8 @@ constexpr int kPanels = 2;
 Panel g_panels[kPanels] = {{1398, 2034, 460, true}, {1878, 2670, 430, true}};
 // The panel the host shows and whose digitizer its touches go to.
 std::atomic<int> g_shown_panel{0};
+void show_panel(int which);
+float g_hinge = 0, g_hinge_speed = 0;  // degrees, degrees a second (hinge_event)
 
 // ---- values (OSObject trees) ---------------------------------------------------------------
 
@@ -1018,6 +1021,7 @@ struct Swap {
   uint32_t id = 0;
   uint32_t surface = 0;
   int panel = 0;
+  bool again = false;  // no new swap: the panel's last picture, as the host turns to the panel
   std::vector<SwapEvent> waits, signals;
   uint64_t queued_ms = 0;  // when SwapEnd gave it (--log frames)
   bool blank = false;      // no swap: the panel is turned off, and shows no surface
@@ -1064,6 +1068,8 @@ void frames_note(uint64_t taken_ms, uint64_t queued_ms) {
   since = now, shown = queued = waited = longest = 0;
 }
 
+std::atomic<uint32_t> g_last_surface[kPanels];  // what iOS last gave each panel
+
 void* show_swaps(void*) {
   std::vector<SwapEvent> shown_on[kPanels];  // the signals of the swap on each panel's glass
   bool settle = false;
@@ -1100,6 +1106,11 @@ void* show_swaps(void*) {
     bool copied = false;
     std::vector<SwapEvent>& shown = shown_on[swap.panel];
     if (swap.surface && swap.panel == g_shown_panel.load()) present(swap.id, swap.surface, true, &copied);
+    if (swap.again) {
+      settle = true;
+      continue;
+    }
+    if (swap.surface) g_last_surface[swap.panel] = swap.surface;
     if (log_on(Log::kFrames)) frames_note(taken_ms, swap.queued_ms);
     // The surfaces of the swap before are off the glass.
     for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
@@ -1117,6 +1128,21 @@ void* show_swaps(void*) {
     settle = true;
   }
   return nullptr;
+}
+
+// The host shows this panel from now on, beginning with what iOS last gave it.
+void show_panel(int which) {
+  if (which < 0 || which >= kPanels || g_shown_panel.exchange(which) == which) return;
+  logf("ikernel: panel %d is shown", which);
+  hostlink::power(g_panels[which].on);
+  std::lock_guard<std::mutex> hold(g_swaps_lock);
+  if (g_swaps_pid != getpid()) return;
+  Swap again;
+  again.panel = which;
+  again.again = true;
+  again.surface = g_last_surface[which].load();
+  g_swaps.push_back(std::move(again));
+  g_swaps_changed.notify_one();
 }
 
 // The panel is turned off: after the swaps given so far, it shows no surface.
@@ -1163,6 +1189,8 @@ void swap_end(Swap swap) {
 
 }  // namespace
 
+void set_hinge(float degrees) { g_hinge = degrees; }
+
 bool set_panel(uint32_t width, uint32_t height, uint32_t ppi) {
   if (width < 320 || width > 8192 || height < 320 || height > 8192 || ppi < 72 || ppi > 1000)
     return false;
@@ -1199,7 +1227,7 @@ constexpr uint32_t kHidQueueBytes = 0x10000;                // the whole mapping
 // IODataQueueMemory: u32 queueSize, u32 head, u32 tail, entries (u32 size, data). After
 // the queue an IODataQueueAppendix (u32 version, mach_msg_header_t) the client ignores.
 constexpr uint32_t kHidQueueSize = kHidQueueBytes - 12 - 28;
-constexpr uint32_t kUsagePageConsumer = 0x0C, kUsagePageDigitizer = 0x0D;
+constexpr uint32_t kUsagePageConsumer = 0x0C, kUsagePageDigitizer = 0x0D, kUsagePageSensor = 0x20;
 
 struct HidService {
   int node = -1;
@@ -1440,8 +1468,91 @@ void key_from_host(HidService& d, uint32_t usage_page, uint32_t usage, bool down
   hid_enqueue(d, &q, sizeof q);
 }
 
+// The hinge's sensor (page 0x20, usage 0xE4: what CoreMotion's CLAngleNotifier opens on a phone
+// that folds): the angle, the mechanical one, how fast it changes, and whether the phone is
+// closed (1) or open (2). SpringBoard takes its pose from it, and from that which panel is lit.
+struct HidHingeAngleEventData {  // 48 bytes (IOHIDEventCreateHingeAngleEvent)
+  uint32_t size, type, options;
+  uint8_t depth, pad[3];
+  double angle, mechanical, velocity;
+  uint8_t state, pad2[7];
+} __attribute__((packed));
+static_assert(sizeof(HidHingeAngleEventData) == 48);
+constexpr uint32_t kHinge = 44;
+// A move of the hinge is a gesture: it begins, changes, and ends as the hinge comes to rest
+// (velocity 0), which is when iOS settles on the new pose.
+enum : uint32_t { kPhaseBegan = 1u << 24, kPhaseChanged = 2u << 24, kPhaseEnded = 4u << 24 };
+bool g_hinge_moving = false;
+uint32_t g_hinge_state = 0, g_hinge_phase = 0;  // what the host says in place of the rule, or 0
+
+// The sensor's event as a queue has it, and as IOHIDEventServicePlugin's copyEvent gets it.
+struct HingeEvent {
+  HidEventHeader h;
+  HidHingeAngleEventData e;
+  // A child of Apple's motion page (0xFF0C, usage 0x80): when the gesture began and when the
+  // phone woke for it (mach times), how far the phone is unfolded (0 to 1, what SpringBoard
+  // moves its picture by), and whether the angle is ambiguous.
+  HidEventHeader child_h;
+  uint32_t size, type, options;
+  uint8_t depth, reserved[3];
+  uint16_t usage_page, usage;
+  uint32_t version, length;
+  uint64_t began, woke;
+  float progress;
+  uint8_t ambiguous;
+  uint8_t pad[3];
+} __attribute__((packed));
+uint64_t g_hinge_began = 0;
+
+HingeEvent hinge_now(uint64_t sender, uint32_t phase) {
+  HingeEvent q{};
+  q.h.timestamp = mach_time_of(0);
+  q.h.sender = sender;
+  q.h.options = kHidOptAbsolute | phase;
+  q.h.event_count = 2;
+  q.child_h = q.h;
+  q.child_h.options = kHidOptAbsolute;
+  q.size = sizeof q - offsetof(HingeEvent, size) - sizeof q.pad;
+  q.type = 1;  // kIOHIDEventTypeVendorDefined
+  q.options = kHidOptAbsolute;
+  q.depth = 1;
+  q.usage_page = 0xFF0C;
+  q.usage = 0x80;
+  q.length = 21;
+  q.began = g_hinge_began;
+  q.progress = g_hinge <= 0 ? 0.f : g_hinge >= 180 ? 1.f : g_hinge / 180.f;
+  q.e.size = sizeof q.e;
+  q.e.type = kHinge;
+  q.e.options = q.h.options;
+  q.e.angle = q.e.mechanical = g_hinge;
+  q.e.velocity = g_hinge_speed;
+  q.e.state = static_cast<uint8_t>(g_hinge_state ? g_hinge_state : g_hinge < 5 ? 1 : 2);
+  return q;
+}
+
+void hinge_event(HidService& d) {
+  const bool moving = g_hinge_speed != 0;
+  const uint32_t phase = g_hinge_phase ? g_hinge_phase << 24 : !moving ? kPhaseEnded : g_hinge_moving ? kPhaseChanged : kPhaseBegan;
+  if (moving && !g_hinge_moving) g_hinge_began = mach_time_of(0);
+  g_hinge_moving = moving;
+  const HingeEvent q = hinge_now(g_nodes[d.node].id, phase);
+  hid_enqueue(d, &q, sizeof q - sizeof q.pad);
+}
+
 void input_from_host(const hostlink::Input& in) {
+  if (in.kind == hostlink::Input::kPanel) {
+    show_panel(static_cast<int>(in.a));
+    return;
+  }
   std::lock_guard<std::mutex> hold(g_hid_lock);
+  if (in.kind == hostlink::Input::kHinge) {
+    g_hinge = in.x;
+    g_hinge_speed = in.y;
+    g_hinge_state = in.a;
+    g_hinge_phase = in.b;
+    if (HidService* d = hid_service_for_page(kUsagePageSensor)) hinge_event(*d);
+    return;
+  }
   if (in.kind == hostlink::Input::kTouch || in.kind == hostlink::Input::kDisconnected) {
     HidService* d = hid_service_for_page(kUsagePageDigitizer);
     if (!d) return;
@@ -1842,7 +1953,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size() &&
           conforms(g_nodes[g_conns[rq.kobj_data].node], "IOHIDEventService")) {
         std::lock_guard<std::mutex> hold(g_hid_lock);
-        hid_service(g_conns[rq.kobj_data].node)->notify_port = rq.nports ? rq.ports[0] : 0;
+        HidService* h = hid_service(g_conns[rq.kobj_data].node);
+        h->notify_port = rq.nports ? rq.ports[0] : 0;
+        if (h->usage_page == kUsagePageSensor && h->notify_port) hinge_event(*h);  // where it is now
       }
       return true;
     case 2828: case 2821: case 2816: case 2832: case 2890: case 2851:
@@ -2035,10 +2148,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           memcpy(obytes.data(), mm, 8);
         } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
           panel.on = scalars[0] != 0;
-          logf("ikernel: panel %d (%ux%u) %s", which, panel.width, panel.height, panel.on ? "on" : "off");
-          // One that goes off while the other is on: the host shows the other.
-          if (!panel.on && g_panels[1 - which].on && g_shown_panel.load() == which) g_shown_panel = 1 - which;
-          if (panel.on && !g_panels[1 - which].on) g_shown_panel = which;
+          logf("ikernel: panel %d (%ux%u) %s at %llu ms", which, panel.width, panel.height, panel.on ? "on" : "off",
+               (unsigned long long)frames_now_ms());
+          // One that goes off while the other is on, or on while the other is off: the host shows
+          // the one that is on.
+          if (panel.on != g_panels[1 - which].on) show_panel(panel.on ? which : 1 - which);
           if (g_shown_panel.load() == which) {
             hostlink::power(panel.on);
             if (!panel.on) swaps_blank();
@@ -2140,9 +2254,24 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // hang waiting for the next wake instead of activating immediately.
         oscal[0] = 1;
       } else if (conforms(g_nodes[cn.node], "IOHIDEventService")) {
-        // IOHIDEventServiceUserClient: 0 open(options), 1 close. Nothing here answers
-        // copyEvent or takes element values.
-        if (selector > 1) { out.ret = kIOReturnUnsupported; return true; }
+        // IOHIDEventServiceUserClient: 0 open(options), 1 close, 2 copyEvent(type, options),
+        // which the hinge alone answers (CoreMotion asks where it is before it takes its
+        // events). Nothing here takes element values.
+        if (selector == 2 && !scalars.empty() && scalars[0] == kHinge && inband_out >= sizeof(HingeEvent) - 3) {
+          std::lock_guard<std::mutex> hold(g_hid_lock);
+          HidService* h = hid_service(cn.node);
+          if (h->usage_page == kUsagePageSensor) {
+            const HingeEvent q = hinge_now(g_nodes[cn.node].id, g_hinge_moving ? kPhaseChanged : kPhaseEnded);
+            obytes.assign(reinterpret_cast<const uint8_t*>(&q), reinterpret_cast<const uint8_t*>(&q + 1) - sizeof q.pad);
+            inband_out = sizeof q - sizeof q.pad;
+          } else {
+            out.ret = kIOReturnUnsupported;
+            return true;
+          }
+        } else if (selector > 1) {
+          out.ret = kIOReturnUnsupported;
+          return true;
+        }
       } else if (!accepting(cls)) {
         out.ret = kIOReturnUnsupported;
         return true;

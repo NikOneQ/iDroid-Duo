@@ -100,6 +100,9 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 		"CAEnableDeepFramebuffer": false, "CAEnableMedina": false}); err != nil {
 		return err
 	}
+	if err := defaultWallpaper(root); err != nil {
+		return err
+	}
 	if err := stageSystemApps(root); err != nil {
 		return err
 	}
@@ -113,6 +116,27 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 		return err
 	}
 	return disableDaemons(filepath.Join(v, "db/com.apple.xpc.launchd"))
+}
+
+// defaultWallpaper gives the iPhone Duo a still wallpaper of the firmware's own as its default
+// (the firmware names one for some phones, the others' is a live one: launchdDisabledAppExtensions).
+func defaultWallpaper(root string) error {
+	path := filepath.Join(root, "Library/Wallpaper/DefaultWallpapers~iphone.plist")
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if _, err := plist.Unmarshal(b, &doc); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if doc["iPhone19,4"] != nil || doc["default"] == nil {
+		return nil
+	}
+	doc["iPhone19,4"] = map[string]any{"default": doc["default"]}
+	return writePlist(path, doc)
 }
 
 // Auto-removable optional wallpaper proxy apps (no Home Screen icons) that PosterBoard

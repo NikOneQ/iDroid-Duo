@@ -427,6 +427,9 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	services = append(services, hid("touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}}))
 	services = append(services, hid("buttons", "Buttons", 0x0C, 0x01, nil))
 
+	// The hinge's angle (kernel/iokit.cpp, hinge_event).
+	services = append(services, hid("hinge", "Hinge", 0x20, 0xE4, nil))
+
 	services = append(services, batteryService(id))
 
 	var find func(n *regNode, name string) *regNode
@@ -473,12 +476,32 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// The iPhone Duo has two panels, the inner on dispsec. IOMobileFramebuffer.framework counts the
 	// tree's display pipes and waits for a framebuffer on each, so the external one goes.
 	drop(tree, "dispext0")
-	for _, pipe := range []string{"disp0", "dispsec"} {
+	for i, pipe := range []string{"disp0", "dispsec"} {
 		if n := find(tree, pipe); n != nil {
+			props := vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
+				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)},
+				{"external", vBool(false)}}
+			// What the driver publishes of its pipe as numbers: which internal display it is ("primary"
+			// 1 is the second) and the size iOS draws at, which the pipe scales to the panel.
+			for _, k := range []string{"primary", "canvas-width", "canvas-height"} {
+				if v, _ := n.props.get(k); v != nil {
+					if b, ok := v.(vData); ok && len(b) == 4 {
+						props.set(k, vU32(le.Uint32(b)))
+					}
+				}
+			}
+			// Which of the product's displays it is: SpringBoard tells the two apart by it, and ends
+			// at a second display without one.
+			if d := find(tree, fmt.Sprintf("display%d", i)); d != nil {
+				if v, _ := d.props.get("framebuffer-identifier"); v != nil {
+					if b, ok := v.(vData); ok {
+						props.set("IOMFBUUID", vStr(cstr(b)))
+					}
+				}
+			}
 			n.children = append(n.children, &regNode{name: pipe, class: "IOMobileFramebufferShim",
 				chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
-				props: vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
-					{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)}}})
+				props: props})
 		}
 	}
 	platform := &regNode{name: "V68AP", class: "AppleARMPE",
@@ -619,7 +642,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "3-duo2\n"
+const registryVersion = "3-duo5\n"
 
 // Where a root keeps its registry, the stamp of the version that made it, and the device
 // tree it was made from.

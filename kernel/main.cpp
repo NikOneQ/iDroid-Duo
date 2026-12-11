@@ -39,7 +39,7 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--panel WxH[@PPI]] [--panel-port N] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
+          "[--panel WxH[@PPI]] [--hinge DEGREES] [--panel-port N] [--refresh HZ] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... "
           "[--scratch DIR] [--battery-socket PATH] "
           "/guest/program [args...]\n");
   exit(2);
@@ -121,6 +121,7 @@ int main(int argc, char** argv) {
                 (sscanf(spec, "%ux%u%n", &pw, &ph, &end) == 2 && spec[end] == '\0');
       if (!ok || !iokit::set_panel(pw, ph, ppi)) usage();
     }
+    else if (!strcmp(argv[i], "--hinge") && i + 1 < argc) iokit::set_hinge(strtof(argv[++i], nullptr));
     else if (!strcmp(argv[i], "--panel-port") && i + 1 < argc) hostlink::g_port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--battery-socket") && i + 1 < argc) battery_socket = argv[++i];
     else if (!strcmp(argv[i], "--refresh") && i + 1 < argc) {
