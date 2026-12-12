@@ -83,6 +83,12 @@ back / flick, inner screen portrait + landscape and the cover screen; APK + sour
      made it worse: 62–81 fps). Pinning SpringBoard/backboardd to the prime cores changed nothing.
      **Patch 0039** (fd363c6): a 64-entry framebuffer cache keyed by render pass + views + size,
      only for passes of listed attachment views, forgotten when the reaper frees those views.
+   - **Patch 0039 measured** (CI 49022872546): 64 KiB allocations per two flicks 880 → 8; host
+     swap → picture during motion 5.7–6.7 ms at the median (was 10.2). Warm flicks 92–94 fps,
+     84–86 % on time; Settings scroll 93 fps / 81 %. What is left in motion: SpringBoard's main
+     thread (spikes of 20–43 ms), backboardd's render thread (memcmp), WidgetRenderer, kswapd and
+     kcompactd; and the first flick after a pause made 8 x 45 MiB RGBA16F textures again (patch
+     0040: idle age 20 s).
    - Boot to Home measured at ~16 s from the app's start (the earlier 85–95 s was the first boot
      after a root update).
    - The memcmp in backboardd is RgfxMemoryShadow (guest bundle): no-copy buffers over app memory
@@ -127,7 +133,9 @@ Target: **≥ 97 % of frames on time at 8.3 ms in every row above, no frame over
 
 ## Phase 3 — daily use
 
-0. **iOS must survive leaving the app** (found 2026-12-12): switching to another app / Recents,
+0. ✅ **Done 2026-12-13 (b5cddc2, RunningService, specialUse foreground service):** iOS stays
+   alive through Home, Recents and four heavy apps opened after it (oom adj 50), and comes back in
+   60 ms. Was: **iOS must survive leaving the app** (found 2026-12-12): switching to another app / Recents,
    One UI's memory sweep killed dev.idroid.panel 5 s later ("has died: svcb+50"), and iOS with it.
    A foreground service with a notification while iOS runs (perceptible adj), exempt from battery
    optimisation, and fewer resident megabytes while in the background.
