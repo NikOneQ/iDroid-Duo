@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NikOneQ <119160550+NikOneQ@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 21:40:02 +0200
+Subject: [PATCH] Memory: an idle allocation is freed after 3 s, not 250 ms
+
+Upstream frees an allocation of the pool once it has held no live block for
+250 ms. Between two flicks of iOS's Home Screen that is always the case, and
+the compositor's full-screen textures (2007 x 2853 BGRA, 23 MiB, larger than
+the 16 MiB unit, so each takes an allocation of its own) are made again at
+every gesture: on a Galaxy Z Fold8 (Adreno 840, Qualcomm's driver) the
+process's GPU memory went from 726 to 1173 MiB and back at each flick, each
+new allocation zeroed by KGSL (kgsl_zero_page) and paid for by the kernel's
+direct reclaim (some 200 allocation stalls a flick), in frames of 12 to 63 ms.
+
+Three seconds keep them through a gesture session and still give the memory
+back soon after the picture stands still.
+
+Upstream-Status: Inappropriate [tuning for a phone]
+Signed-off-by: NikOneQ <119160550+NikOneQ@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/memory.rs | 9 ++++++---
+ crates/metal2vulkan-runtime/src/ring.rs   | 2 +-
+ 2 files changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+index 02bb491b6..dbdb44533 100644
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -56,8 +56,11 @@ pub(crate) const BASE_ADDRESS: u64 = 16;
+ /// block's first byte is placed at one from the allocation's.
+ const BASE_ALIGN: u64 = 2 << 20;
+ 
+-/// The idle age, in nanoseconds of [`host_time`](crate::host_time): 250 ms, one value for every
+-/// device. An allocation is idle once it holds no live block: its idle time starts when its last
++/// The idle age, in nanoseconds of [`host_time`](crate::host_time): 3 s, one value for every
++/// device. (Upstream's 250 ms frees, between two flicks of a Home Screen, the allocations the
++/// compositor's full-screen textures took — larger than the 16 MiB unit on a panel of 2007 x 2853 —
++/// and each gesture made them again: on a Galaxy Z Fold8's Adreno 840 some 450 MiB a flick,
++/// zeroed by KGSL and found by the kernel's direct reclaim, frames of 12 to 63 ms.) An allocation is idle once it holds no live block: its idle time starts when its last
+ /// live block comes back, and only a take that lands in it again ends it. A program that keeps
+ /// committing gives back what it stopped using: the free waits only for the work committed
+ /// before the allocation went idle ([`Wait`]). The
+@@ -66,7 +69,7 @@ const BASE_ALIGN: u64 = 2 << 20;
+ /// `vkAllocateMemory`; a class's reserve ([`State::whole`]) is not freed. A driver may hold a
+ /// submission made during a free for the rest of it:
+ /// [`Metrics::submissions_during_frees`](crate::Metrics::submissions_during_frees) counts them.
+-pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
++pub(crate) const IDLE_AGE_NANOS: u64 = 3_000_000_000;
+ 
+ /// How soon after a free of its class, in nanoseconds of [`host_time`](crate::host_time), an
+ /// allocation of the pool is counted as one remade
+diff --git a/crates/metal2vulkan-runtime/src/ring.rs b/crates/metal2vulkan-runtime/src/ring.rs
+index 33ef69821..1f665ac00 100644
+--- a/crates/metal2vulkan-runtime/src/ring.rs
++++ b/crates/metal2vulkan-runtime/src/ring.rs
+@@ -26,7 +26,7 @@
+ //! meet it then wait for it. The runtime never reads the ring back.
+ //!
+ //! The idle rule ([`Ring::due`]) frees a block past the first on the block-maker thread once every
+-//! chunk of it has been free for the idle age (`crate::memory::IDLE_AGE_NANOS`, 250 ms), where the
++//! chunk of it has been free for the idle age (`crate::memory::IDLE_AGE_NANOS`, 3 s), where the
+ //! ring, at its fewest free chunks since the block fell idle, kept more than a block's chunks free
+ //! without it, so neither a take in that time nor the next would have asked for a block. The first
+ //! block is kept for the device's life, and so is a block that holds a chunk kept for it (below).
+-- 
+2.56.1
+
