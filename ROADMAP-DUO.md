@@ -65,7 +65,7 @@ Target: **≥ 97 % of frames on time at 8.3 ms in every row above, no frame over
    - Measure our clock hold vs upstream ADPF; heat and battery over 10 min; drop the hold when idle.
    - Per-frame `RgfxMemoryShadow` memcmp of all texture memory → dirty tracking (write-protect + fault, or guest-side dirty ranges). Largest steady CPU cost per frame.
    - Persistent Vulkan pipeline cache across boots + warm-up of the SpringBoard/CC/keyboard pipelines at boot → no first-use stutter.
-   - Turnip vs Qualcomm driver compared on the Adreno 830 (now selectable in Settings, #832).
+   - Turnip vs Qualcomm driver compared on the Adreno 840 (now selectable in Settings, #832).
 3. **CPU / scheduling**
    - backboardd, render server, SpringBoard main thread on P-cores with uclamp boost while touching (#513 base).
    - Profile one paging flick with perfetto + guest os_log: where the late frames' time goes (guest CPU / gpu-host / compositor).

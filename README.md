@@ -1,192 +1,149 @@
 <p align="center">
-  <img src="assets/idroid-logo.svg" alt="iDroid" width="96" height="96">
+  <img src="assets/idroid-logo.svg" alt="iDroid Duo" width="96" height="96">
 </p>
 
-<h1 align="center">iDroid</h1>
+<h1 align="center">iDroid Duo</h1>
 
 <p align="center">
-  Run unmodified iOS natively on Android, inside an ordinary app.<br>
-  No flashing. No root. No CPU emulation.
+  The iPhone Duo's iOS on a Samsung Galaxy Z Fold8 — both screens, the hinge, at 120 Hz.<br>
+  A fork of <a href="https://github.com/tiann/iDroid">tiann/iDroid</a>.
 </p>
 
 <p align="center">
-  <a href="https://idroid.run/">Website</a> ·
-  <a href="https://github.com/tiann/iDroid/releases/latest">Download APK</a> ·
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">Demo Video</a> ·
-  <a href="KNOWN-ISSUES.md">Known Issues</a> ·
-  <a href="https://github.com/tiann/iDroid/discussions">Discussions</a>
+  <a href="#english">English</a> · <a href="#русский">Русский</a> ·
+  <a href="ROADMAP-DUO.md">Roadmap</a> · <a href="https://github.com/tiann/iDroid">Upstream iDroid</a>
 </p>
 
 ---
 
-iDroid runs an unmodified iOS system on Android — up to the Home Screen and apps — natively
-on your phone's arm64 CPU, inside an ordinary app, without root or flashing. There is no CPU
-emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's XNU kernel.
+## English
 
-> **Work in progress.** Expect rough edges and missing features. iDroid contains no Apple
-> software: the app downloads the firmware directly from Apple's servers onto your device.
+### What it is
 
-## Demo
+[iDroid](https://github.com/tiann/iDroid) runs an unmodified iOS on Android inside an ordinary
+app: natively on the phone's arm64 CPU, without root, flashing, CPU emulation or a hypervisor.
+A small program, `ikernel`, stands in for Apple's XNU kernel, and iOS's Metal is drawn through
+the phone's Vulkan GPU.
 
-<p align="center">
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">
-    <img src="https://img.youtube.com/vi/Af5EwiU-crM/maxresdefault.jpg" alt="iOS 27.2 running on Android in an ordinary app" width="600">
-  </a>
-</p>
+Upstream iDroid boots an iPhone 14's firmware. **iDroid Duo** boots the firmware of Apple's
+foldable **iPhone Duo** (`iPhone19,4`, iOS 27.2.1, build 24B91034) instead, and fits it to a
+foldable Android phone, so that iOS behaves on the Fold the way it does on the Duo:
 
-<p align="center">
-  <a href="https://youtube.com/shorts/Af5EwiU-crM">Watch on YouTube Shorts: iOS 27.2 running on Android in an ordinary app</a>
-  · Interactive preview at <a href="https://idroid.run/">idroid.run</a>
-</p>
-
-## What it can do
-
-- **Ordinary app, no flashing or root.** Your Android system and data stay untouched.
-  Switching away keeps iOS running in the background; force-stopping or uninstalling the app
-  shuts it down cleanly.
-- **Native speed.** iOS code runs directly on your phone's CPU with no instruction
-  translation. After initial setup, iOS boots to the Home Screen in under a minute.
-- **Hardware-accelerated graphics (up to 120 FPS).** On supported GPUs, Metal runs on your
-  phone's GPU via Vulkan at up to your screen's refresh rate; otherwise iOS falls back to
-  CPU rendering.
-- **Full-screen touch, gestures, keys, and sound.** Displays edge-to-edge around camera
-  cutouts, supports iOS edge swipes (Home, Control Center) and Android volume keys, and
-  plays iOS audio through your speaker.
-- **Internet access.** iOS apps share your Android device's outbound network connection,
-  while internal listening services stay confined to loopback.
-- **Install `.ipa` apps.** Share an `.ipa` file to iDroid or open it with *"Install in
-  iOS"* to install unencrypted builds onto the Home Screen. (App Store downloads are
-  encrypted and will not run.)
-
-## How it works
-
-Android phones and iPhones share the arm64 architecture, so iDroid replaces only the kernel:
-
-- **`ikernel` plays XNU.** Every system call iOS makes is intercepted via `seccomp` and
-  answered by `ikernel` (BSD calls, Mach IPC, IOKit, and more).
-- **Real processes.** Each iOS process runs as a Linux process inside the app's sandbox,
-  sharing kernel state through shared memory.
-- **Metal on your GPU.** On supported GPUs, Metal is translated to Vulkan through
-  [reims-vgpu](https://github.com/steelbrain/reims-vgpu) and `metal2vulkan`, with CPU
-  rendering as fallback.
-- **Hardware described, not emulated.** The display, touch, volume keys, speaker, and motion
-  sensors (accelerometer, gyroscope, magnetometer, with device motion and which way up the
-  phone is held, so the screen turns with it) are exposed directly to iOS as its own devices.
-
-For technical details, see [docs/architecture.md](docs/architecture.md) and
-[gpu/README.md](gpu/README.md).
-
-## Requirements
-
-The in-app setup guide checks your device automatically. See
-[KNOWN-ISSUES.md](KNOWN-ISSUES.md) for current device and GPU compatibility.
-
-| Requirement | Details |
+| Fold8 | iOS sees |
 | --- | --- |
-| **Processor** | arm64 with LSE atomics |
-| **Kernel** | Linux 5.13 or later (5.10 on some devices) |
-| **Memory** | 8 GB RAM |
-| **Free storage** | 50 GB free (less when using a local IPSW file) |
-| **GPU** | Optional — Vulkan hardware rendering on supported GPUs (Qualcomm Adreno); falls back to CPU rendering otherwise |
-| **Firmware** | iOS 27.2.1 for iPhone 14, downloaded from Apple's servers during setup (Apple's software, under Apple's license; complying with that license is up to you) |
+| Cover screen | the Duo's outer panel (1398 × 2034, 460 ppi) |
+| Inner screen | the Duo's inner panel (1878 × 2670, 430 ppi), with the Duo's two-page Home Screen |
+| Folding / unfolding | the Duo's hinge sensor; iOS moves from one panel to the other |
+| 120 Hz display | iOS draws at 120 frames a second (ProMotion) |
 
-## Getting started
+### The phone it is made for
 
-1. Download the latest `iDroid-*.apk` from
-   [Releases](https://github.com/tiann/iDroid/releases/latest), install it, and open it.
-2. Follow the first-run setup guide:
-   - **Check device:** checks processor, kernel, memory, storage, and GPU.
-   - **Allow processes:** lifts Android's child-process ("phantom process") limit
-     (Developer options on Android 13+, ADB on Android 12) and allows background running.
-   - **Get firmware:** downloads the required firmware (~11 GB, resumable) from Apple's
-     servers, or lets you pick a local IPSW file already on your phone.
-   - **Prepare:** unpacks and prepares the firmware on the phone (about two minutes).
-3. **Boot iOS.** The first boot takes a few minutes at the Apple logo, like setting up a
-   newly restored iPhone. Later boots take under a minute and go straight to the Home Screen
-   (there is no lock screen, and the side button does not lock).
+**Samsung Galaxy Z Fold8** (SM-F971B), Snapdragon 8 Elite Gen 5 (SM8850) with an
+**Adreno 840**, One UI 9 / Android 17. Other phones that upstream iDroid supports may boot it
+too, but the panels, the hinge and the tuning are the Fold8's; nothing else is tested.
 
-### Running in Docker
+### What this fork changes
 
-You can also run iDroid on an `arm64` Linux host (Linux 5.13+) or an Apple Silicon Mac
-(via OrbStack, Docker Desktop, or Colima) with at least 8 GB of RAM available to Docker
-(on macOS, allocate at least 8 GB to the Docker VM) and ~40 GB free disk:
+On top of upstream iDroid (currently merged up to **v0.6**):
 
-```sh
-docker run --rm -it \
-  --platform linux/arm64 \
-  --security-opt seccomp=unconfined \
-  -p 127.0.0.1:8080:8080 \
-  -v idroid-data:/data \
-  ghcr.io/tiann/idroid:latest
-```
+- **The Duo's firmware**: the app downloads the iPhone Duo IPSW from Apple and prepares it
+  (`tools/fwprep`), with the Duo's device tree and IOKit registry.
+- **Two panels and a hinge**: both of the Duo's displays are described to iOS, each with its own
+  digitizer; the app follows the Fold's hinge and tells iOS which panel is on.
+- **The inner panel**: QuartzCore is patched to honour the panel's rotation (it lies on its side),
+  so the picture and touches are upright; the panel is reported as sRGB, as the Fold shows it.
+- **The A20's instructions**: the Duo's chip has CSSC instructions the Fold's CPU lacks; they are
+  run as native code.
+- **Smoothness**: the Adreno's clock is held up from the first touch of a gesture (an idle GPU
+  takes ~250 ms to clock up), SwiftUI draws with the GPU, an idle socket no longer spins a CPU.
+- **Gestures**: the Home swipe that One UI keeps for itself is passed on to iOS.
+- **Wallpaper**: `tools/wallpaper` makes a still wallpaper for iOS from a picture.
 
-The image contains no Apple firmware: on first start, it downloads the required iOS
-firmware (~11 GB) from Apple's servers into the `idroid-data` volume and prepares the
-rootfs; subsequent runs reuse that volume. Once booted, open http://127.0.0.1:8080 for the
-interactive web viewer. See [Dockerfile](Dockerfile) and
-[docker-compose.yml](docker-compose.yml) to build locally or mount optional guest
-components.
+### Status
 
-### Troubleshooting & bug reports
+Work in progress, used daily as a second system is the goal. It boots to the Home Screen on
+both screens; Home, widgets, Settings, Control Center and Notification Center work. Smoothness is
+the first priority: on the cover screen Home paging runs at about 100 frames a second
+(85 % of frames on time at 120 Hz), the inner screen somewhat lower. What is measured, what is
+known to be slow and what comes next — 120 Hz everywhere, gestures 1:1 with the finger, a
+faster boot, network, and installing `.ipa` apps from inside iOS — is in
+**[ROADMAP-DUO.md](ROADMAP-DUO.md)**. Upstream's [known issues](KNOWN-ISSUES.md) apply as well.
 
-Read [KNOWN-ISSUES.md](KNOWN-ISSUES.md) before opening an issue. To share logs for a bug
-report, long-press iDroid's icon → **Settings** → **Share logs** right after the problem
-(before reopening the app, as each boot overwrites the log) and attach the ZIP to a
-[bug report](https://github.com/tiann/iDroid/issues/new/choose).
+### Building
 
-## Documentation
+As upstream: [docs/building.md](docs/building.md) (the GPU parts need the CI or a Mac). There are
+no releases of this fork; build it yourself and sign it with your own key
+([TRADEMARKS.md](TRADEMARKS.md)).
 
-Want to build iDroid from source, inspect how it works, or contribute?
+### Legal
 
-| Document | Contents |
+This repository contains no Apple software: the app downloads the firmware directly from
+Apple's servers onto your device. iOS, iPhone and Apple are trademarks of Apple Inc.; this
+project is not affiliated with Apple, Samsung or the upstream iDroid authors. Licensed under
+the [GNU GPL v3](LICENSE), as upstream.
+
+---
+
+## Русский
+
+### Что это
+
+[iDroid](https://github.com/tiann/iDroid) запускает настоящую, неизменённую iOS на Android прямо в
+обычном приложении: нативно на процессоре телефона, без root, прошивки, эмуляции процессора и
+гипервизора. Ядро Apple (XNU) заменяет небольшая программа `ikernel`, а графика Metal рисуется
+через Vulkan на GPU телефона.
+
+Оригинальный iDroid загружает прошивку iPhone 14. **iDroid Duo** вместо неё загружает прошивку
+складного **iPhone Duo** (`iPhone19,4`, iOS 27.2.1, сборка 24B91034) и подгоняет её под
+складной Android-телефон — чтобы iOS вела себя на Fold так же, как на Duo:
+
+| Fold8 | Что видит iOS |
 | --- | --- |
-| [docs/building.md](docs/building.md) | Building from source, deploying from a computer, and host-side firmware setup |
-| [docs/development.md](docs/development.md) | Running tests, `ikernel` options, remote panel/audio tools, and debugging |
-| [docs/architecture.md](docs/architecture.md) | System internals, Android app details, host links, and repository layout |
-| [gpu/README.md](gpu/README.md) | Hardware rendering, GPU build, tests, and frame-rate benchmarks |
-| [docs/gpu/README.md](docs/gpu/README.md) | GPU engineering notes and driver workarounds |
-| [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Known issues, device requirements, and GPU support status |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Licensing rules, DCO sign-off, and clean-room policy |
+| Внешний экран | внешний дисплей Duo (1398 × 2034, 460 ppi) |
+| Внутренний экран | внутренний дисплей Duo (1878 × 2670, 430 ppi), с двумя страницами рабочего стола |
+| Сложить / разложить | датчик шарнира Duo; iOS переходит с одного дисплея на другой |
+| Экран 120 Гц | iOS рисует 120 кадров в секунду (ProMotion) |
 
-## Legal
+### Для какого телефона
 
-iDroid is an independent project, not affiliated with or endorsed by Apple or Google.
-iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC.
+**Samsung Galaxy Z Fold8** (SM-F971B), Snapdragon 8 Elite Gen 5 (SM8850), GPU **Adreno 840**,
+One UI 9 / Android 17. Другие телефоны, которые поддерживает оригинальный iDroid, тоже могут
+загрузить её, но дисплеи, шарнир и настройка сделаны под Fold8, и проверено только на нём.
 
-This repository contains no firmware and no code of Apple's. `kernel/gen/` holds names of
-system calls and MIG routines taken from the tables in Apple's open-source XNU;
-`gpu/bundle/compat/` declares a few calls and records as those sources give them, and names
-one class of the firmware's IOGPU framework, for the link.
+### Что изменено в форке
 
-The Android robot in the app's icon and boot picture is reproduced or modified from work
-created and shared by Google and used according to terms described in the
-[Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/).
-The apple is the project's own drawing.
+Поверх оригинального iDroid (сейчас влит до **v0.6**):
 
-## License
+- **Прошивка Duo**: приложение скачивает IPSW iPhone Duo с серверов Apple и готовит её
+  (`tools/fwprep`) с деревом устройств и реестром IOKit от Duo.
+- **Два дисплея и шарнир**: iOS знает про оба дисплея Duo, у каждого свой сенсор касаний;
+  приложение следит за шарниром Fold и говорит iOS, какой дисплей включён.
+- **Внутренний дисплей**: QuartzCore пропатчен, чтобы учитывать поворот дисплея (он лежит на
+  боку) — картинка и касания идут правильно; цвет сообщается как sRGB, как у экрана Fold.
+- **Инструкции A20**: у чипа Duo есть инструкции CSSC, которых нет у процессора Fold; они
+  выполняются нативным кодом.
+- **Плавность**: частота Adreno поднимается с первого касания жеста (простаивающий GPU
+  разгоняется ~250 мс), SwiftUI рисуется на GPU, пустой сокет больше не крутит процессор.
+- **Жесты**: свайп «Домой», который One UI забирает себе, передаётся в iOS.
+- **Обои**: `tools/wallpaper` делает статичные обои для iOS из картинки.
 
-Copyright (C) 2026 the iDroid authors (each commit's author, in the git history).
+### Состояние
 
-iDroid is free software: you can redistribute it and/or modify it under the terms of the
-GNU General Public License as published by the Free Software Foundation, either version 3
-of the License, or (at your option) any later version ([LICENSE](LICENSE)). It is
-distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
-implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. Each source file
-names its license on its first line (`SPDX-License-Identifier`).
+В работе; цель — пользоваться каждый день как второй системой. Загружается до рабочего стола
+на обоих экранах; работают рабочий стол, виджеты, Настройки, Пункт управления и Центр
+уведомлений. Главный приоритет — плавность: на внешнем экране листание рабочего стола около
+100 кадров в секунду (85 % кадров вовремя при 120 Гц), на внутреннем пока ниже. Что измерено,
+что тормозит и что дальше — 120 Гц везде, жесты строго за пальцем, быстрая загрузка, сеть и
+установка `.ipa` прямо из iOS — в **[ROADMAP-DUO.md](ROADMAP-DUO.md)**. Известные проблемы
+оригинала ([KNOWN-ISSUES.md](KNOWN-ISSUES.md)) тоже действуют.
 
-As section 7(e) of the GPL allows, the license grants no rights under trademark law to the
-name "iDroid" or to the project's picture: a changed version takes a name and an icon of its
-own ([TRADEMARKS.md](TRADEMARKS.md)).
+### Сборка
 
-Other people's work in the repository and in the app stays under its own license:
+Как в оригинале: [docs/building.md](docs/building.md) (GPU-часть собирается в CI или на Mac).
+Готовых релизов у форка нет — соберите сами и подпишите своим ключом ([TRADEMARKS.md](TRADEMARKS.md)).
 
-- `gpu/patches/` holds changes to `reims-vgpu` and `metal2vulkan`, which are their authors'
-  under the GNU GPL (version 2 or later) or LGPL (version 3 or later); the patches, and
-  `gpu/bundle/compat/` that the bundle's build uses, carry those licenses
-  (`GPL-2.0-or-later OR LGPL-3.0-or-later`). The app carries the two built from their
-  sources at the commits `gpu/sources.lock` pins, with these patches.
-- `tools/fwprep/aea/` is blacktop's, under the MIT license
-  ([its LICENSE](tools/fwprep/aea/LICENSE)).
+### Правовое
 
-Contributions are under the license of the files they change, signed off under the
-Developer Certificate of Origin: [CONTRIBUTING.md](CONTRIBUTING.md).
+В репозитории нет программ Apple: приложение скачивает прошивку прямо с серверов Apple на ваш
+телефон. iOS, iPhone и Apple — товарные знаки Apple Inc.; проект не связан с Apple, Samsung или
+авторами оригинального iDroid. Лицензия — [GNU GPL v3](LICENSE), как у оригинала.
