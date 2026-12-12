@@ -64,6 +64,17 @@ back / flick, inner screen portrait + landscape and the cover screen; APK + sour
    - One reims-vgpu thread of gpu-host (25751) spikes to 12–63 ms inside long frames
      (host code, not yet symbolized): pipeline compiles or uploads, to be checked.
    - Even idle, each 8 Hz clock tick costs backboardd ~8 ms of CPU.
+   - **GPU memory churn (main cause of the 12–63 ms frames):** gpu-host's GPU memory goes
+     726 → 1173 MiB at every flick and back after it; ~200 direct-reclaim stalls (allocstall) and
+     ~60 MB stolen synchronously per flick, kgsl_zero_page and lru_gen_look_around in the render
+     thread. metal2vulkan's pool frees an allocation idle for 250 ms (memory.rs IDLE_AGE_NANOS);
+     the inner screen's full-screen textures (23 MiB) exceed the 16 MiB unit and take allocations
+     of their own, made again at each gesture. Patch 0038 (f211f94): idle age 3 s. Needs
+     libreims_vgpu.so rebuilt by the fork's CI (apk.yml, workflow_dispatch on duo) — no Rust here.
+   - The memcmp in backboardd is RgfxMemoryShadow (guest bundle): no-copy buffers over app memory
+     are shadowed because iDroid's kext emulation offers no kRgfxKextFeaturePagesBlock (the host
+     offers RGFX_FEATURE_PAGES_BUFFERS). Real fix: let gpu-host map the guest process's pages
+     (guest memory backed by shared memory) and answer pages blocks — a large change.
 
 ## Phase 1 — 120 Hz, as smooth as a real iPhone (main goal)
 
