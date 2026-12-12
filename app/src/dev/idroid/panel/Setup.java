@@ -42,8 +42,12 @@ final class Setup {
     static long storageNeededLocal(Context c) {
         return storageNeededWhole(c) - FirmwareDownload.total(c);
     }
-    /** Less memory than an 8 GB device reports (part of it is the kernel's and the GPU's). */
-    static final long MEMORY_RECOMMENDED = 7L << 30;
+    /**
+     * Less memory than an 8 GB device reports (part of it is the kernel's and the GPU's):
+     * some 8 GB phones (e.g. Galaxy S23, SM-S911B) report ~6.91 GiB usable to Android, while
+     * 6 GB phones stay below 6 GiB (matching SetupActivity's sold-size rounding).
+     */
+    static final long MEMORY_RECOMMENDED = (6L << 30) + 1;
     /** The processor's features ikernel needs (README): LSE atomics. */
     private static final String[] CPU_REQUIRED = {"atomics"};
     /** Those it can do without: rewritten in the shared cache, the rest done in software. */
@@ -55,6 +59,15 @@ final class Setup {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    private static File macGuideSeenFile(Context c) {
+        return new File(Kernel.home(c), "mac-guide-seen");
+    }
+
+    /** True on the first launch of a newly installed macOS root until its login instructions are shown. */
+    static boolean needsMacGuide(Context c) {
+        return Device.current(c) == Device.MAC && Kernel.hasFirmware(c) && !macGuideSeenFile(c).exists();
+    }
+
     /**
      * Should the app open the guide instead of booting? Not where a computer set the device
      * up (scripts/demo.sh, which leaves `setup-by-script` beside the root): it did what the
@@ -63,11 +76,17 @@ final class Setup {
     static boolean needed(Context c) {
         if (!Kernel.hasFirmware(c)) return true;
         if (new File(Kernel.home(c), "setup-by-script").exists()) return false;
+        if (needsMacGuide(c)) return true;
         return !prefs(c).getBoolean(DONE, false) || phantom(c) == Phantom.ON;
     }
 
     static void markDone(Context c) {
         prefs(c).edit().putBoolean(DONE, true).apply();
+        if (Device.current(c) == Device.MAC) {
+            try {
+                macGuideSeenFile(c).createNewFile();
+            } catch (IOException ignored) { }
+        }
     }
 
     /**
@@ -75,7 +94,7 @@ final class Setup {
      * layout. SpringBoard writes IconState.plist once it reaches the Home Screen.
      */
     static boolean firstBoot(Context c) {
-        if (Device.current(c) != Device.PHONE) return false;  // no SpringBoard, and no such wait
+        if (!Device.current(c).ios()) return false;  // no SpringBoard, and no such wait
         return !new File(Kernel.home(c), "root/private/var/mobile/Library/SpringBoard/IconState.plist").exists();
     }
 
@@ -225,8 +244,17 @@ final class Setup {
             // not readable by this app
         }
         if (v == null || v.isEmpty()) v = property("persist.sys.fflag.override." + flag);
-        if ("false".equalsIgnoreCase(v)) return Phantom.OFF;
+        if (!flagOn(v)) return Phantom.OFF;
         return prefs(c).getBoolean(PHANTOM_ADB, false) ? Phantom.ADB : Phantom.ON;
+    }
+
+    /**
+     * A feature flag as Android's FeatureFlagUtils reads it: set, it is on only if it says
+     * "true" (any case); unset, it is the flag's default, and the phantom monitor's is on.
+     * So "0" - which some ROMs' settings and ADB recipes write - is off, as Android takes it.
+     */
+    private static boolean flagOn(String v) {
+        return v == null || v.isEmpty() || Boolean.parseBoolean(v);
     }
 
     static void phantomLiftedWithAdb(Context c) {

@@ -17,9 +17,11 @@
 #include <utility>
 #include <vector>
 
+#include "commpage.h"
 #include "darwin.h"
 #include "gpu.h"
 #include "log.h"
+#include "macho.h"
 #include "path.h"
 #include "signals.h"
 #include "trap.h"
@@ -28,6 +30,7 @@
 namespace idroid::loader {
 
 SharedCache g_cache;
+uint32_t g_platform = 2;  // PLATFORM_IOS by default; updated from LC_BUILD_VERSION
 
 namespace {
 
@@ -73,6 +76,9 @@ T rd(const uint8_t* p) {
   memcpy(&v, p, sizeof v);
   return v;
 }
+
+uint32_t be32(const uint8_t* p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3]; }
+uint64_t be64(const uint8_t* p) { return (uint64_t(be32(p)) << 32) | be32(p + 4); }
 
 bool is_cache_file(const char* name) {
   static const char kPrefix[] = "dyld_shared_cache_arm64e";
@@ -273,6 +279,66 @@ void restore_replaced_words(const char* host_dir) {
   logf("ikernel: %d words of the cache restored for the GPU (%s)", count, p);
 }
 
+// Every iPhone's counter runs at 24 MHz, and the firmware's audio libraries were built
+// knowing it: they turn mach_absolute_time() into seconds with a constant, 1/24000000, where
+// other code asks mach_timebase_info. Where the guest's clock has another rate (the host's
+// counter: 13, 19.2, 24, 38.4 or 1000 MHz) the two disagree. The haptic synthesizer takes its own
+// time from the constant and an event's from the timebase: at 13 MHz every event is in its
+// future, and none ever plays. The constants, literals each library keeps one of, get the
+// clock's rate, in this process's copy of the pages (its children inherit it). The addresses
+// are the known cache's, the literals of these values that the code next to them converts a
+// time with; where one holds another value the cache is another, and none is touched. Not a
+// patch of fwprep's (codePatches): the value is the device's that runs the system, and a
+// cache may be prepared on another machine.
+void set_counter_rate() {
+  constexpr double kPhoneRate = 24000000.0;
+  const double rate = static_cast<double>(commpage::frequency());
+  if (rate == kPhoneRate) return;
+  static const uint64_t kSecondsPerTick[] = {
+      0x19F1C62F0,  // AudioToolboxCore
+      0x1B2551B70,  // AudioToolbox (the haptic server and its synthesizer)
+      0x1C1260F88,  // AVFAudio
+      0x206EEF170,  // libAudioDSP
+      0x20DB734B0,  // PHASE
+      0x2265294A8,  // libEmbeddedSystemAUs
+      0x22BEA84B8,  // CoreAudio
+      0x22C2318F8,  // VoiceProcessor
+      0x22C306EC0,  // CoreHaptics
+      0x24BC61C90,  // CoreMIDI
+      0x2833A3D10,  // GameControllerServer
+      0x2C69B7320,  // libAudioDSPCore
+  };
+  static const uint64_t kTicksPerSecond[] = {
+      0x19F1C5EF0,  // AudioToolboxCore
+      0x1B2551A20,  // AudioToolbox
+      0x1C1260F90,  // AVFAudio
+      0x206EEFDD0,  // libAudioDSP
+      0x2070822E8,  // AudioDSPGraph
+      0x20DB73500,  // PHASE
+      0x226528FE8,  // libEmbeddedSystemAUs
+      0x22BEA82F8,  // CoreAudio
+      0x22C231B98,  // VoiceProcessor
+      0x2C0DB7CD8,  // caulk
+  };
+  auto holds = [](uint64_t addr, double v) {
+    return vm::range_in_guest(addr, sizeof v) && !vm::is_free(addr, sizeof v) &&
+           memcmp(reinterpret_cast<void*>(addr), &v, sizeof v) == 0;
+  };
+  bool known = true;
+  for (uint64_t a : kSecondsPerTick) known = known && holds(a, 1 / kPhoneRate);
+  for (uint64_t a : kTicksPerSecond) known = known && holds(a, kPhoneRate);
+  if (!known) {
+    logf("ikernel: the cache's audio libraries are not the ones known: their clock stays at 24 MHz");
+    return;
+  }
+  auto put = [](uint64_t addr, double v) {
+    if (!vm::write_code(addr, &v, sizeof v))
+      fatal("cache constant at %#llx: %s", (unsigned long long)addr, strerror(errno));
+  };
+  for (uint64_t a : kSecondsPerTick) put(a, 1 / rate);
+  for (uint64_t a : kTicksPerSecond) put(a, rate);
+}
+
 constexpr uint32_t kSvcInsn = 0xD4001001u;           // svc #0x80
 constexpr uint32_t kMrsTpidrMask = 0xFFFFFFE0u;
 constexpr uint32_t kMrsTpidrEl0 = 0xD53BD040u;       // mrs xN, tpidr_el0
@@ -443,7 +509,12 @@ void patch_shared_cache_fast_svc() {
                 word_patches.emplace_back(saddr + i * 4, kMovFromXzr | (insn & 31u));
                 ++total_tpidr;
               } else if (do_svc && insn == kSvcInsn && i + 1 < nw && is_safe_svc_next(w[i + 1])) {
-                svc_sites.push_back(saddr + i * 4);
+                // Keep sigreturn (184) and indirect syscall (0) on the SIGSYS path so Linux's
+                // rt_sigreturn restores all 31 GPRs (including live x17), FPCR/FPSR, and uc_sigmask.
+                uint32_t prev = i > 0 ? w[i - 1] : 0;
+                bool skip_fast = (prev == 0xD2801710u || prev == 0x52801710u ||  // movz x16/w16, #184
+                                  prev == 0xD2800010u || prev == 0x52800010u);   // movz x16/w16, #0
+                if (!skip_fast) svc_sites.push_back(saddr + i * 4);
               }
             }
           }
@@ -479,7 +550,7 @@ void patch_shared_cache_fast_svc() {
 }  // namespace
 
 namespace {
-struct KnownFile { uint64_t dev, ino; char path[256]; };
+struct KnownFile { uint64_t dev, ino; char path[512]; };
 KnownFile g_known[16];
 int g_nknown;
 }  // namespace
@@ -500,9 +571,13 @@ const char* known_path(uint64_t dev, uint64_t ino) {
 }
 
 const char* shared_cache_dir() {
-  // iOS keeps the cache in the OS cryptex; watchOS has none and keeps it on the System volume.
-  static const char* const kDirs[] = {"/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
-                                      "/System/Library/Caches/com.apple.dyld"};
+  // iOS keeps the cache in the OS cryptex; watchOS keeps it on System; macOS uses System/Library/dyld.
+  static const char* const kDirs[] = {
+      "/System/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
+      "/System/Cryptexes/OS/System/Library/dyld",
+      "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld",
+      "/System/Library/Caches/com.apple.dyld",
+  };
   static const char* found = nullptr;
   if (found) return found;
   for (const char* d : kDirs) {
@@ -542,8 +617,12 @@ void map_shared_cache(const char* guest_dir) {
   }
   closedir(d);
   if (gpu::present()) {
-    if (identity::phone()) restore_metal_compositor(); else restore_replaced_words(host);
+    // An iPad's QuartzCore is the phone's, at the phone's addresses (restore_metal_compositor
+    // looks before it writes). macOS has no CPU-only QuartzCore patches to undo.
+    if (identity::ios()) restore_metal_compositor();
+    else if (!identity::mac()) restore_replaced_words(host);
   }
+  if (identity::phone()) set_counter_rate();
   patch_shared_cache_fast_svc();
   make_dynamic_region(guest_dir);
   if (g_cache.dynamic_offset && g_cache.dynamic_size) {
@@ -719,27 +798,77 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
   if (fd < 0) return darwin::err(errno);
   struct stat st;
   fstat(fd, &st);
-  uint8_t hdr[32];
-  if (pread(fd, hdr, 32, 0) != 32 || rd<uint32_t>(hdr) != 0xFEEDFACF ||
-      rd<uint32_t>(hdr + 4) != 0x0100000C || rd<uint32_t>(hdr + 12) != filetype) {
+  uint64_t base = 0, limit = st.st_size > 0 ? static_cast<uint64_t>(st.st_size) : 0;
+  uint8_t fat[8];
+  if (pread(fd, fat, 8, 0) == 8) {
+    uint32_t magic = be32(fat);
+    if (magic == 0xCAFEBABE || magic == 0xCAFEBABF) {
+      bool wide = magic == 0xCAFEBABF;
+      uint32_t n = be32(fat + 4), entsize = wide ? 32 : 20;
+      std::vector<uint8_t> arch(entsize);
+      bool found = false;
+      // Universal Mac binaries can carry both arm64 and arm64e. Keep the first
+      // usable arm64 slice as a fallback while looking for the native arm64e one.
+      const uint64_t file_size = limit;
+      for (uint32_t i = 0; i < n; ++i) {
+        if (pread(fd, arch.data(), entsize, 8 + static_cast<off_t>(i) * entsize) !=
+            static_cast<ssize_t>(entsize))
+          break;
+        if (be32(arch.data()) != 0x0100000C) continue;
+        uint64_t off = wide ? be64(arch.data() + 8) : be32(arch.data() + 8);
+        uint64_t size = wide ? be64(arch.data() + 16) : be32(arch.data() + 12);
+        bool arm64e = (be32(arch.data() + 4) & 0x00ffffff) == 2;
+        if ((!found || arm64e) && off <= file_size && size <= file_size - off) {
+          base = off;
+          limit = size;
+          found = true;
+          if (arm64e || !identity::mac()) break;
+        }
+      }
+      if (!found) { close(fd); return 8; }
+      ILOG(kLoad, "fat %s: slice at %#llx+%#llx", guest_path, (unsigned long long)base,
+           (unsigned long long)limit);
+    }
+  }
+  uint8_t hdr[macho::kHeaderSize];
+  if (limit < macho::kHeaderSize ||
+      pread(fd, hdr, sizeof hdr, static_cast<off_t>(base)) != sizeof hdr) {
     close(fd);
     return 8;  // ENOEXEC
   }
-  uint32_t ncmds = rd<uint32_t>(hdr + 16), sizeofcmds = rd<uint32_t>(hdr + 20);
-  uint8_t* cmds = static_cast<uint8_t*>(alloca(sizeofcmds));
-  if (pread(fd, cmds, sizeofcmds, 32) != static_cast<ssize_t>(sizeofcmds)) { close(fd); return 8; }
+  const macho::Header header = macho::parse_header(hdr);
+  if (header.magic != macho::kMagic64 || header.cputype != macho::kCpuTypeArm64 ||
+      header.filetype != filetype) {
+    close(fd);
+    return 8;  // ENOEXEC
+  }
+  // The header states the command table's size; it has to be in the slice, and the
+  // commands inside it (XNU checks both before it reads any command).
+  uint32_t ncmds = header.ncmds, sizeofcmds = header.sizeofcmds;
+  if (!macho::commands_in_file(sizeofcmds, limit)) {
+    close(fd);
+    return 8;  // ENOEXEC
+  }
+  std::vector<uint8_t> command_bytes(sizeofcmds);
+  uint8_t* cmds = command_bytes.data();
+  if (pread(fd, cmds, sizeofcmds, static_cast<off_t>(base) + macho::kHeaderSize) !=
+      static_cast<ssize_t>(sizeofcmds)) { close(fd); return 8; }
   uint64_t mh = 0, entry = 0;
+  uint32_t platform = 2;
   const long host_page = sysconf(_SC_PAGESIZE);
   // dyld is linked at 0: slide it to a free range above the executable, as XNU does.
   uint64_t slide = 0, dyld_tramp = 0;
   if (filetype == 7) {
     uint64_t total = 0;
     for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
-      if (rd<uint32_t>(cmds + off) == 0x19) {
+      uint32_t cmd, size = macho::command_at(cmds, sizeofcmds, off, &cmd);
+      if (!size) { close(fd); return 8; }
+      if (cmd == 0x19 /* LC_SEGMENT_64 */) {
+        if (size < 72 /* sizeof(segment_command_64) */) { close(fd); return 8; }
         uint64_t end = rd<uint64_t>(cmds + off + 24) + rd<uint64_t>(cmds + off + 32);
         if (end > total) total = end;
       }
-      off += rd<uint32_t>(cmds + off + 4);
+      off += size;
     }
     uint64_t aligned_total = vm::round_up(total);
     slide = vm::allocate(aligned_total + vm::kPage, 0x104000000ull);
@@ -747,11 +876,17 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
     dyld_tramp = slide + aligned_total;
   }
   for (uint32_t i = 0, off = 0; i < ncmds; ++i) {
-    uint32_t cmd = rd<uint32_t>(cmds + off), size = rd<uint32_t>(cmds + off + 4);
-    if (cmd == 0x5 /* LC_UNIXTHREAD */ && rd<uint32_t>(cmds + off + 8) == 6 /* ARM_THREAD_STATE64 */) {
+    uint32_t cmd, size = macho::command_at(cmds, sizeofcmds, off, &cmd);
+    if (!size) { close(fd); return 8; }
+    if (cmd == 0x32 /* LC_BUILD_VERSION */ && size >= 12) {
+      platform = rd<uint32_t>(cmds + off + 8);
+    }
+    if (cmd == 0x5 /* LC_UNIXTHREAD */ && size >= 16 + 34 * 8 /* flavor, count, ARM_THREAD_STATE64 */ &&
+        rd<uint32_t>(cmds + off + 8) == 6 /* ARM_THREAD_STATE64 */) {
       entry = rd<uint64_t>(cmds + off + 16 + 32 * 8) + slide;  // pc after x0..x28, fp, lr, sp
     }
     if (cmd == 0x19 /* LC_SEGMENT_64 */) {
+      if (size < 72 /* sizeof(segment_command_64) */) { close(fd); return 8; }
       const uint8_t* c = cmds + off;
       char name[17] = {};
       memcpy(name, c + 8, 16);
@@ -762,10 +897,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
         if (!vm::range_in_guest(vmaddr, vmsize)) { close(fd); return 8; }
         uint64_t mapped = 0;
         if (filesize) {
+          if (base && (fileoff > limit || filesize > limit - fileoff)) { close(fd); return 8; }
           mapped = (filesize + host_page - 1) & ~(host_page - 1);
           int prot = to_host_prot(initprot) | (initprot ? PROT_READ : 0);
           void* r = mmap(reinterpret_cast<void*>(vmaddr), mapped, prot | PROT_WRITE,
-                         MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(fileoff));
+                         MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(base + fileoff));
           if (r == MAP_FAILED) { close(fd); return darwin::err(errno); }
           if (mapped > filesize) memset(reinterpret_cast<void*>(vmaddr + filesize), 0, mapped - filesize);
           if (initprot & 4) {
@@ -815,6 +951,8 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
   if (!mh) return 8;
   out->mh = mh;
   out->entry = entry;
+  out->platform = platform;
+  if (filetype == 2 && platform) g_platform = platform;
   const uint32_t dev = static_cast<uint32_t>(trap::volume_dev(host));
   register_file(dev, st.st_ino, guest_path);
   out->dev = dev;
@@ -841,9 +979,10 @@ uint64_t build_stack(const Image& exe, const char* guest_path, int argc, const c
 
   uint64_t rnd[6];
   getrandom(rnd, sizeof rnd, 0);
+  char exec_apple[path::kMax + 32];
+  snprintf(exec_apple, sizeof exec_apple, "executable_path=%s", guest_path);
   char apple[12][160];
   int napple = 0;
-  snprintf(apple[napple++], 160, "executable_path=%s", guest_path);
   snprintf(apple[napple++], 160, "ptr_munge=0x%llx", (unsigned long long)rnd[0]);
   snprintf(apple[napple++], 160, "main_stack=0x%llx,0x%llx,0x%llx,0x%llx",
            (unsigned long long)kTop, (unsigned long long)kSize, (unsigned long long)lo, 0ull);
@@ -878,6 +1017,7 @@ uint64_t build_stack(const Image& exe, const char* guest_path, int argc, const c
   ptrs[np++] = 0;
   for (int i = 0; i < nenv; ++i) ptrs[np++] = push_str(envp[i]);
   ptrs[np++] = 0;
+  ptrs[np++] = push_str(exec_apple);
   for (int i = 0; i < napple; ++i) ptrs[np++] = push_str(apple[i]);
   ptrs[np++] = 0;
   sp &= ~15ull;

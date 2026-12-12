@@ -17,6 +17,8 @@ struct SharedCache {
   uint64_t dynamic_offset = 0, dynamic_size = 0;
 };
 extern SharedCache g_cache;
+extern uint32_t g_platform;  // LC_BUILD_VERSION platform: 1 macOS, 2 iOS
+inline bool is_macos() { return g_platform == 1; }
 
 // (device, inode) -> guest path for the files the kernel opened itself (fsgetpath).
 void register_file(uint64_t dev, uint64_t ino, const char* guest_path);
@@ -38,6 +40,7 @@ struct Image {
   uint64_t mh = 0;  // address of the image's mach_header_64
   uint64_t entry = 0;  // LC_UNIXTHREAD pc (dyld), slid
   uint64_t dev = 0, ino = 0;
+  uint32_t platform = 2;  // LC_BUILD_VERSION platform (default PLATFORM_IOS)
 };
 // Maps /usr/lib/dyld (MH_DYLINKER) at a slide. Returns 0 or a Darwin errno.
 int map_dylinker(const char* guest_path, Image* out);
@@ -48,7 +51,7 @@ void map_originals(const char* guest_dir);
 void rewrite_tpidrro(uint64_t addr, uint64_t len);
 // Makes the arm64e.x1 instructions of an image mapped at addr plain ones, where the host has none.
 void rewrite_x1(uint64_t addr, uint64_t len);
-// Maps a thin arm64/arm64e MH_EXECUTE. Returns 0 or a Darwin errno.
+// Maps a thin or fat arm64/arm64e MH_EXECUTE. Returns 0 or a Darwin errno.
 int map_executable(const char* guest_path, Image* out);
 
 // Allocates the main thread's stack and writes KernelArgs:
