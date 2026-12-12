@@ -15,29 +15,40 @@ back / flick, inner screen portrait + landscape and the cover screen; APK + sour
 
 ## Phase 0 — catch up and set the baseline (first)
 
-1. Merge upstream `main` (114 commits) into `duo`. Directly about smoothness:
+1. ✅ Merge upstream `main` (114 commits, = release v0.6) into `duo` — 3befac1. Directly about smoothness:
    - #352 pace the guest at the rate the display allows
    - #513 / #827 / #817 ADPF hint sessions, P-core placement for display/render threads, boost of the first frame after idle
    - #663 coherent in-place color reads via `VK_EXT_shader_tile_image`; #890 two-subpass own-inputs on Qualcomm
    - #292 Android buffers returned with release fences; #298 shared framebuffer power state; #600 / #617 deferred and fair pipeline compiles; #510 refused pipelines cached
    - #894 IOSurface row alignment; #745 guest-memory copies only of what is used
    Then reconcile with our `gpu_clock.hpp` (1300 MHz hold) — keep whichever measures better, or both.
-2. Rebuild (`work/mk.sh all`, `work/host.sh`, `work/apk.sh`), install, re-check the Duo-specific patches
-   (panel rotation 0x1844718E0, sRGB 0x18441F954) still apply.
-3. Baseline table, measured on the glass, every row both screens:
+2. ✅ Rebuilt (`work/mk.sh all`, `work/host.sh` against reims-vgpu with v0.6's patch series in
+   work/src/reims-vgpu-0.6, `work/apk.sh` over v0.6's release APK in work/apkx; old one in work/apkx-0.5),
+   installed, root updated by work/upd.sh (registry 6-duo10), boots to Home on the cover screen.
+3. Baseline table, measured on the glass, every row both screens.
 
-   | Scenario | fps | on time (8.3 ms) | worst frame |
+   **Done 2026-12-12** (merge 3befac1 = v0.6 + Duo, installed as iDroid-Duo-0.7-wip, boots to Home).
+   Cover screen, warm (a few minutes after boot); the layer gets 120 Hz (`frameRateOverride uid=10375 120`).
+   Inner screen not yet measured (the phone was folded).
+
+   | Scenario (cover screen) | fps | on time (8.3 ms) | worst frame |
    |---|---|---|---|
-   | Home paging flick | | | |
-   | Home paging held finger + slow back | | | |
-   | Control Center pull / release | | | |
-   | Notification Center pull | | | |
-   | App open from icon / close by Home swipe | | | |
-   | App switcher | | | |
-   | Settings scroll (long list) | | | |
-   | Safari scroll (heavy page) | | | |
-   | Keyboard appear / typing | | | |
-   | Spotlight pull-down | | | |
+   | Home paging flick (3 runs) | 96–101 | 84–88 % | 50–83 ms, once per gesture |
+   | Home paging slow drag | 108 | 94 % | 75 ms |
+   | Control Center open / tap closed (2 runs) | 83–92 | 74–79 % | 58–83 ms |
+   | Notification Center pull | 60 | 53 % | 75 ms (one run, recheck) |
+   | right after boot (cold): paging flick | 74–92 | 75–83 % | 75 ms, several |
+
+   Findings:
+   - The GPU clock hold works: 1300 MHz from the first sample after the touch (kgsl gpuclk).
+   - gpu-host's frame hint: swap → picture **10.2 ms at the median** (longest 56.6) against 8.3 ms:
+     the host's part of a frame alone is longer than a refresh. Main thing to cut.
+   - The prime cluster (cpu6-7, 4.74 GHz) idles at 883 MHz during gestures, the mid cluster runs
+     1.0–1.8 of 3.6 GHz. Raising scaling_min_freq (root, test only) gave 106 fps / 88 % cold;
+     uclamp.min 400 on all guest threads (root, test only) changed nothing warm. So: CPU clock is
+     not the main limit once warm; the app cannot set uclamp itself (EPERM as its uid).
+   - One long frame (5–10 refreshes) at the start of most gestures: the first frame after idle
+     (touch → guest wakes → compositor → host). Second thing to cut.
 
 ## Phase 1 — 120 Hz, as smooth as a real iPhone (main goal)
 
@@ -48,6 +59,8 @@ Target: **≥ 97 % of frames on time at 8.3 ms in every row above, no frame over
    - iOS side reports 120 Hz ProMotion: `UIScreen.maximumFramesPerSecond == 120`, CADisplayLink at 120, CA's preferred-rate ranges honoured (device tree `display-max-refresh`/ProMotion keys for iPhone19,4).
    - Vsync alignment: the guest's frame clock locked to Android's Choreographer vsync (no beat between two clocks = the cause of the "1 of 4 frames late" pattern).
    - Buffer count/latency: double vs triple buffering measured (latency to the finger vs drops).
+0. **Next, in this order:** perfetto trace of one flick (host threads + guest compositor) to split the
+   10 ms swap → picture; the first-frame-after-idle gap; then the items below.
 2. **GPU**
    - Measure our clock hold vs upstream ADPF; heat and battery over 10 min; drop the hold when idle.
    - Per-frame `RgfxMemoryShadow` memcmp of all texture memory → dirty tracking (write-protect + fault, or guest-side dirty ranges). Largest steady CPU cost per frame.
