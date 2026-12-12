@@ -71,6 +71,20 @@ back / flick, inner screen portrait + landscape and the cover screen; APK + sour
      the inner screen's full-screen textures (23 MiB) exceed the 16 MiB unit and take allocations
      of their own, made again at each gesture. Patch 0038 (f211f94): idle age 3 s. Needs
      libreims_vgpu.so rebuilt by the fork's CI (apk.yml, workflow_dispatch on duo) — no Rust here.
+   - **Patch 0038 measured** (CI build 49018194429, installed as 0.7.1-wip): memory now stays
+     through a gesture session (654 → 1065 MiB held ~3 s, no re-allocation on the second flick), but
+     the long frames stayed: the stalls were not mainly the pool's.
+   - **The real allocator: vkCreateFramebuffer.** ftrace kgsl_mem_alloc + direct reclaim: the render
+     thread (reims-vgpu.graphics) made ~880 GPU allocations a flick, 805 of exactly 64 KiB
+     (order 4), all from Qualcomm's vkCreateFramebuffer (simpleperf dwarf stacks: 93 %), and took
+     all the direct reclaim (158 ms in two flicks). metal2vulkan makes a framebuffer per pass on a
+     device without VK_EXT_attachment_feedback_loop_layout and frees it at retirement. buddyinfo:
+     almost no free blocks of order ≥ 3; Samsung sets vm.compaction_proactiveness 0 (setting 20
+     made it worse: 62–81 fps). Pinning SpringBoard/backboardd to the prime cores changed nothing.
+     **Patch 0039** (fd363c6): a 64-entry framebuffer cache keyed by render pass + views + size,
+     only for passes of listed attachment views, forgotten when the reaper frees those views.
+   - Boot to Home measured at ~16 s from the app's start (the earlier 85–95 s was the first boot
+     after a root update).
    - The memcmp in backboardd is RgfxMemoryShadow (guest bundle): no-copy buffers over app memory
      are shadowed because iDroid's kext emulation offers no kRgfxKextFeaturePagesBlock (the host
      offers RGFX_FEATURE_PAGES_BUFFERS). Real fix: let gpu-host map the guest process's pages
