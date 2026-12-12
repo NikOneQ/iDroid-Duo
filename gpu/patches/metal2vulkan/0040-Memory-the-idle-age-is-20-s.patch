@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NikOneQ <119160550+NikOneQ@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 01:13:46 +0200
+Subject: [PATCH] Memory: the idle age is 20 s
+
+At 3 s the first flick after a pause still made the compositor's eight
+full-screen RGBA16F textures of a Galaxy Z Fold8's inner panel again (8 x 45 MiB
+in the gesture's first 190 ms, measured with kgsl_mem_alloc), and a pause of
+more than three seconds between touches is the common one. Twenty seconds keep
+them through ordinary use; a system whose picture stands still, or whose app
+is in the background, gives them back soon after.
+
+Upstream-Status: Inappropriate [tuning for a phone]
+Signed-off-by: NikOneQ <119160550+NikOneQ@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/memory.rs | 8 +++++---
+ crates/metal2vulkan-runtime/src/ring.rs   | 2 +-
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+index dbdb44533a003cf1260f2d1420422dd6c48f98b2..60ca8d1e49b5e8334b6272d536319a38ef08c1c0 100644
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -56,8 +56,10 @@ pub(crate) const BASE_ADDRESS: u64 = 16;
+ /// block's first byte is placed at one from the allocation's.
+ const BASE_ALIGN: u64 = 2 << 20;
+ 
+-/// The idle age, in nanoseconds of [`host_time`](crate::host_time): 3 s, one value for every
+-/// device. (Upstream's 250 ms frees, between two flicks of a Home Screen, the allocations the
++/// The idle age, in nanoseconds of [`host_time`](crate::host_time): 20 s, one value for every
++/// device. (At 3 s, the first flick after a pause still made the compositor's eight full-screen
++/// RGBA16F textures of a Galaxy Z Fold8's inner panel again, 8 x 45 MiB in its first 190 ms: a
++/// pause of more than three seconds between touches is the common one.) (Upstream's 250 ms frees, between two flicks of a Home Screen, the allocations the
+ /// compositor's full-screen textures took — larger than the 16 MiB unit on a panel of 2007 x 2853 —
+ /// and each gesture made them again: on a Galaxy Z Fold8's Adreno 840 some 450 MiB a flick,
+ /// zeroed by KGSL and found by the kernel's direct reclaim, frames of 12 to 63 ms.) An allocation is idle once it holds no live block: its idle time starts when its last
+@@ -69,7 +71,7 @@ const BASE_ALIGN: u64 = 2 << 20;
+ /// `vkAllocateMemory`; a class's reserve ([`State::whole`]) is not freed. A driver may hold a
+ /// submission made during a free for the rest of it:
+ /// [`Metrics::submissions_during_frees`](crate::Metrics::submissions_during_frees) counts them.
+-pub(crate) const IDLE_AGE_NANOS: u64 = 3_000_000_000;
++pub(crate) const IDLE_AGE_NANOS: u64 = 20_000_000_000;
+ 
+ /// How soon after a free of its class, in nanoseconds of [`host_time`](crate::host_time), an
+ /// allocation of the pool is counted as one remade
+diff --git a/crates/metal2vulkan-runtime/src/ring.rs b/crates/metal2vulkan-runtime/src/ring.rs
+index 1f665ac0038e134af0caba872fe39fc3166099fa..2df98604deca34f33bc5e2ff1655116ec9316448 100644
+--- a/crates/metal2vulkan-runtime/src/ring.rs
++++ b/crates/metal2vulkan-runtime/src/ring.rs
+@@ -26,7 +26,7 @@
+ //! meet it then wait for it. The runtime never reads the ring back.
+ //!
+ //! The idle rule ([`Ring::due`]) frees a block past the first on the block-maker thread once every
+-//! chunk of it has been free for the idle age (`crate::memory::IDLE_AGE_NANOS`, 3 s), where the
++//! chunk of it has been free for the idle age (`crate::memory::IDLE_AGE_NANOS`, 20 s), where the
+ //! ring, at its fewest free chunks since the block fell idle, kept more than a block's chunks free
+ //! without it, so neither a take in that time nor the next would have asked for a block. The first
+ //! block is kept for the device's life, and so is a block that holds a chunk kept for it (below).
