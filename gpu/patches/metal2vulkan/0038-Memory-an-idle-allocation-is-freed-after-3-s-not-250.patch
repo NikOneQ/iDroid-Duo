@@ -23,7 +23,7 @@ Signed-off-by: NikOneQ <119160550+NikOneQ@users.noreply.github.com>
  2 files changed, 7 insertions(+), 4 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 02bb491b6..dbdb44533 100644
+index 02bb491b6014879c14be44ddddca8f225926d1af..dbdb44533a003cf1260f2d1420422dd6c48f98b2 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
 @@ -56,8 +56,11 @@ pub(crate) const BASE_ADDRESS: u64 = 16;
@@ -50,7 +50,7 @@ index 02bb491b6..dbdb44533 100644
  /// How soon after a free of its class, in nanoseconds of [`host_time`](crate::host_time), an
  /// allocation of the pool is counted as one remade
 diff --git a/crates/metal2vulkan-runtime/src/ring.rs b/crates/metal2vulkan-runtime/src/ring.rs
-index 33ef69821..1f665ac00 100644
+index 33ef698219ff7ad5ab12d666698e22cf6bf99b5e..1f665ac0038e134af0caba872fe39fc3166099fa 100644
 --- a/crates/metal2vulkan-runtime/src/ring.rs
 +++ b/crates/metal2vulkan-runtime/src/ring.rs
 @@ -26,7 +26,7 @@
@@ -62,6 +62,3 @@ index 33ef69821..1f665ac00 100644
  //! ring, at its fewest free chunks since the block fell idle, kept more than a block's chunks free
  //! without it, so neither a take in that time nor the next would have asked for a block. The first
  //! block is kept for the device's life, and so is a block that holds a chunk kept for it (below).
--- 
-2.56.1
-
