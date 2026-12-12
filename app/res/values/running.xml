@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- RunningService: the notification that keeps a running system alive in the background. -->
+<resources>
+    <string name="running_channel">System running</string>
+    <string name="running_title">%1$s is running</string>
+    <string name="running_text">Kept running in the background. Tap to return.</string>
+    <string name="running_stop">Stop %1$s</string>
+</resources>

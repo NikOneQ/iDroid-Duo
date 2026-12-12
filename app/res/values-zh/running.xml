@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="running_channel">系统运行中</string>
+    <string name="running_title">%1$s 正在运行</string>
+    <string name="running_text">在后台保持运行。轻点返回。</string>
+    <string name="running_stop">关闭 %1$s</string>
+</resources>

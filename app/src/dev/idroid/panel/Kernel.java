@@ -269,6 +269,7 @@ final class Kernel {
 
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
+        RunningService.end();
         ExitReport.finish();
         TorchLink.turnOff();
         killAll();

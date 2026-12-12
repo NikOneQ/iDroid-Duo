@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="running_channel">Система работает</string>
+    <string name="running_title">%1$s работает</string>
+    <string name="running_text">Продолжает работать в фоне. Нажмите, чтобы вернуться.</string>
+    <string name="running_stop">Выключить %1$s</string>
+</resources>

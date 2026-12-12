@@ -462,6 +462,7 @@ public final class MainActivity extends Activity {
             else if (Kernel.started())
                 panel.clearFailure();  // a new system: the failure the last boot ended with is not its own
             if (state == Kernel.State.RUNNING && Kernel.started()) watchBoot(app);
+            if (state == Kernel.State.RUNNING) RunningService.start(app);  // alive while away
         }, "boot").start();
         hinge.start(link);
         if (!isInPictureInPictureMode()) openCameraLink();
