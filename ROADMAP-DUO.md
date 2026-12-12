@@ -50,6 +50,21 @@ back / flick, inner screen portrait + landscape and the cover screen; APK + sour
    - One long frame (5–10 refreshes) at the start of most gestures: the first frame after idle
      (touch → guest wakes → compositor → host). Second thing to cut.
 
+   Inner screen (unfolded, same build): paging flick 74–85 fps / 75–84 %, slow drag 83 / 74 %,
+   Control Center 80–85 / 74–76 % — lower than the cover screen (bigger picture, turned layer).
+
+   Profile of an inner-screen flick (atrace sched + simpleperf, 2026-12-12):
+   - Runqueue waits are tiny (median 0.01 ms, max 1.7 ms): scheduling is not the problem.
+   - SpringBoard's main thread: median 4.5 ms of CPU per 8.3 ms frame, p90 the whole 8.3 ms;
+     every long frame has it at 9–43 ms. Time is in iOS's own code (objc_msgSend, CoreFoundation,
+     QuartzCore, UIKit, SpringBoardHome); ikernel's emulation is ~4 %.
+   - backboardd's render thread: ~4 ms a frame, **28 % of it in `_platform_memcmp`'s 16-byte
+     loop (0x18c1d53f0)** — almost surely the guest bundle's RgfxMemoryShadow comparing texture
+     memory every frame. Biggest single target; scales with the picture (inner screen worse).
+   - One reims-vgpu thread of gpu-host (25751) spikes to 12–63 ms inside long frames
+     (host code, not yet symbolized): pipeline compiles or uploads, to be checked.
+   - Even idle, each 8 Hz clock tick costs backboardd ~8 ms of CPU.
+
 ## Phase 1 — 120 Hz, as smooth as a real iPhone (main goal)
 
 Target: **≥ 97 % of frames on time at 8.3 ms in every row above, no frame over 16.7 ms**, held for 10 minutes without thermal throttling.
@@ -59,8 +74,10 @@ Target: **≥ 97 % of frames on time at 8.3 ms in every row above, no frame over
    - iOS side reports 120 Hz ProMotion: `UIScreen.maximumFramesPerSecond == 120`, CADisplayLink at 120, CA's preferred-rate ranges honoured (device tree `display-max-refresh`/ProMotion keys for iPhone19,4).
    - Vsync alignment: the guest's frame clock locked to Android's Choreographer vsync (no beat between two clocks = the cause of the "1 of 4 frames late" pattern).
    - Buffer count/latency: double vs triple buffering measured (latency to the finger vs drops).
-0. **Next, in this order:** perfetto trace of one flick (host threads + guest compositor) to split the
-   10 ms swap → picture; the first-frame-after-idle gap; then the items below.
+0. **Next, in this order:** (a) the memcmp in backboardd: find its caller (simpleperf --call-graph fp)
+   and replace whole-memory compares with dirty tracking (the guest bundle needs the CI/Mac build —
+   or a host-side answer); (b) gpu-host's 12–63 ms spikes on thread reims-vgpu.graphics;
+   (c) SpringBoard's main-thread cost per frame (prime cores for it while touching?); then the items below.
 2. **GPU**
    - Measure our clock hold vs upstream ADPF; heat and battery over 10 min; drop the hold when idle.
    - Per-frame `RgfxMemoryShadow` memcmp of all texture memory → dirty tracking (write-protect + fault, or guest-side dirty ranges). Largest steady CPU cost per frame.
@@ -85,6 +102,10 @@ Target: **≥ 97 % of frames on time at 8.3 ms in every row above, no frame over
 
 ## Phase 3 — daily use
 
+0. **iOS must survive leaving the app** (found 2026-12-12): switching to another app / Recents,
+   One UI's memory sweep killed dev.idroid.panel 5 s later ("has died: svcb+50"), and iOS with it.
+   A foreground service with a notification while iOS runs (perceptible adj), exempt from battery
+   optimisation, and fewer resident megabytes while in the background.
 1. Boot 85–95 s → < 30 s; cold start once, then **stay resident** (foreground service, exempt from battery optimisation, survives One UI's app killer); resume < 1 s.
 2. Network in all apps (upstream #210) — needed for Safari, App Store-free downloads, iMessage-less apps.
 3. Audio in/out, volume keys, media controls; vibration → iOS haptics.
