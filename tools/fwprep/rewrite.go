@@ -15,6 +15,8 @@ func rewriteCmd(args []string) error {
 		usage()
 	}
 	o := HostOptions()
+	// The cache's own patches (patchesByCache: the iPhone Duo's are not the iPhone's).
+	selectCodePatches(filepath.Join(args[0], cacheDir))
 	all, err := filepath.Glob(filepath.Join(args[0], cacheDir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
 		return err
