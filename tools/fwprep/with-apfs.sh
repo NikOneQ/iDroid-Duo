@@ -9,6 +9,11 @@ cd "$(dirname "$0")"
 command=$1
 shift
 module=github.com/blacktop/go-apfs
+# The iPhone Duo's fork keeps its own go-apfs (go.mod: replace => ./go-apfs), with what the Duo's
+# firmware needs and an Info of its own: the patches below are for the upstream module.
+if grep -q "^replace $module => ./go-apfs" go.mod; then
+	exec go "$command" "$@"
+fi
 go mod download "$module"
 src=$(go list -m -f '{{.Dir}}' "$module")
 test -f "$src/reader.go"
