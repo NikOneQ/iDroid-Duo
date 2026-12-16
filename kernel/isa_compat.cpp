@@ -469,6 +469,9 @@ bool emulate(ucontext_t* uc) {
       ILOG(kMissing, "isa: %u in software, the last %#x at %#llx", n, insn, (unsigned long long)at);
     return true;
   }
+  // Another thread made the page plain after this one trapped (or this core still ran the old
+  // word): it runs again. Before the flags below, which a phone with all of them leaves unset.
+  if (g_x1 && rewritten_meanwhile(m.pc)) return true;
   if (!g_jscvt && !g_address_pac && !g_generic_pac && !g_rcpc && !g_sha3) return false;
   if (plain_forms::plain_form(insn, lacks()) && rewrite_page(m.pc)) return true;
   if (g_jscvt && (insn & 0xfffffc00u) == 0x1e7e0000u)
