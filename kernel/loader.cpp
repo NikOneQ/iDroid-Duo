@@ -908,63 +908,6 @@ void rewrite_tpidrro(uint64_t addr, uint64_t len) {
   }
 }
 
-namespace {
-
-// The plain form of an arm64e.x1 instruction no Arm processor of a phone has, or 0: the rules
-// are tools/fwprep/cache.go's plainX1, which does the same to the shared cache ahead of time.
-uint32_t plain_x1(uint32_t w) {
-  constexpr uint32_t kNop = 0xD503201F, kRet = 0xD65F03C0;
-  const uint32_t key = w & 0xFFFFFBFF;
-  if (key == 0xDAC183FE || key == 0xDAC1A3FE || key == 0xDAC18BFE || key == 0xDAC1BBFE ||
-      (w & 0xFFFFF81F) == 0xDAC1901E || (w & 0xFFC0001F) == 0xF380001F)
-    return kNop;
-  if ((w & 0xFFC0001F) == 0x5500001F || ((w & 0xFFFFFBE0) == 0xD65F0BE0 && (w & 31) != 31)) return kRet;
-  if ((w & 0xBFE0E000) == 0x9A002000) {
-    const uint32_t op = w & (1u << 30), operands = w & 0x001F1FFF;
-    if ((w >> 10 & 7) <= 4) return 0x8B206000 | op | operands;
-    return (w & 31) == 31 || (w >> 5 & 31) == 31 ? 0 : 0x8B000000 | op | operands;
-  }
-  if ((w & 0xFFE00000) == 0x9B600000) return w & ~0x00600000u;
-  return 0;
-}
-
-}  // namespace
-
-// A program's or a library's own file stays as Apple signed it (installd hashes its pages: one
-// changed has no signature, and SpringBoard refuses the app), so its arm64e.x1 instructions are
-// made plain here, in this process's copy of the pages. Only the instruction sections, which the
-// image's header names: it is at the start of the mapping of its __TEXT.
-void rewrite_x1(uint64_t addr, uint64_t len) {
-  const auto* head = reinterpret_cast<const uint8_t*>(addr);
-  if (len < 32 || rd<uint32_t>(head) != 0xFEEDFACF || rd<uint32_t>(head + 4) != 0x0100000C ||
-      (rd<uint32_t>(head + 8) & 0xFF) != 12)
-    return;
-  const uint32_t ncmds = rd<uint32_t>(head + 16);
-  const uint64_t end = 32 + uint64_t{rd<uint32_t>(head + 20)};
-  if (end > len) return;
-  uint64_t hits = 0;
-  for (uint64_t at = 32, k = 0; k < ncmds && at + 8 <= end; ++k) {
-    const uint32_t cmd = rd<uint32_t>(head + at), size = rd<uint32_t>(head + at + 4);
-    if (size < 8 || at + size > end) break;
-    if (cmd == 0x19 && size >= 72) {  // LC_SEGMENT_64
-      const uint32_t nsects = rd<uint32_t>(head + at + 64);
-      for (uint32_t s = 0; s < nsects && 72 + (s + 1) * 80ull <= size; ++s) {
-        const uint8_t* sect = head + at + 72 + s * 80;
-        const uint64_t bytes = rd<uint64_t>(sect + 40), off = rd<uint32_t>(sect + 48);
-        if (!(rd<uint32_t>(sect + 64) & 0x80000400u) || !off || (off & 3) || off + bytes > len) continue;
-        auto* w = reinterpret_cast<uint32_t*>(addr + off);
-        for (uint64_t i = 0; i < bytes / 4; ++i)
-          if (const uint32_t p = plain_x1(w[i])) w[i] = p, ++hits;
-      }
-    }
-    at += size;
-  }
-  if (hits) {
-    __builtin___clear_cache(reinterpret_cast<char*>(addr), reinterpret_cast<char*>(addr + len));
-    ILOG(kLoad, "made %llu arm64e.x1 instructions plain at %#llx", (unsigned long long)hits, (unsigned long long)addr);
-  }
-}
-
 // Look only in mapped dyld data segments. An absent or inconsistent section
 // leaves the initial record empty and does not change whether the image loads.
 static void find_dyld_info(const uint8_t* seg, uint32_t cmdsize, uint64_t mapped, Image* out) {
@@ -1131,7 +1074,6 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
           if (mapped > filesize) memset(reinterpret_cast<void*>(vmaddr + filesize), 0, mapped - filesize);
           if (initprot & 4) {
             rewrite_tpidrro(vmaddr, filesize);
-            rewrite_x1(vmaddr, filesize);
             // write_code restores permissions a whole guest page at a time.
             // A short segment can end on a 4 KiB host boundary inside one.
             if (!fileoff && prot == (PROT_READ | PROT_EXEC) && vmaddr == vm::round_down(vmaddr))

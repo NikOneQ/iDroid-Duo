@@ -114,14 +114,14 @@ plain_forms::CodeRanges g_ranges;
 Lock g_ranges_lock;
 
 plain_forms::Lacks lacks() {
-  return {g_address_pac, g_rcpc, g_cntpct.load(std::memory_order_relaxed)};
+  return {g_address_pac, g_rcpc, g_cntpct.load(std::memory_order_relaxed), g_x1};
 }
 
 // The trap at pc: true when its page has been rewritten and the instruction is to run again.
 bool rewrite_page(uint64_t pc) {
   static uint32_t words[vm::kPage / 4];  // (under the lock)
   const auto l = lacks();
-  if (!l.address_pac && !l.rcpc && !l.cntpct) return false;
+  if (!l.address_pac && !l.rcpc && !l.cntpct && !l.x1) return false;
   Hold hold(g_ranges_lock);
   if (!g_ranges.contains(pc)) return false;
   const uint64_t page = vm::round_down(pc), page_end = page + vm::kPage;
@@ -147,7 +147,7 @@ bool rewrite_page(uint64_t pc) {
 // The trap at pc was taken before another thread rewrote its page: the word is plain by now.
 bool rewritten_meanwhile(uint64_t pc) {
   const auto l = lacks();
-  if (!l.address_pac && !l.rcpc && !l.cntpct) return false;
+  if (!l.address_pac && !l.rcpc && !l.cntpct && !l.x1) return false;
   Hold hold(g_ranges_lock);
   return g_ranges.contains(pc) && plain_forms::is_plain(*reinterpret_cast<const uint32_t*>(pc));
 }
@@ -456,6 +456,11 @@ bool emulate(ucontext_t* uc) {
   // the shared cache alone (tools/fwprep/cache.go: Options.SoftPacga).
   if ((insn & 0xffff8000u) == 0x8000u && m.pc >= vm::kSharedRegionBase && m.pc < vm::kAllocHint)
     return generic_pac(m, (insn >> 10) & 31, (insn >> 5) & 31, insn & 31);
+  // The A20's code in a program's or a library's own pages: the first trap in a page makes the
+  // page's x1 instructions plain (rewrite_page), in this process's copy, so only pages that run
+  // are copied. (They were all rewritten as each image was mapped before: nearly every page of
+  // its code made private in every process.)
+  if (g_x1 && plain_forms::plain_x1(insn) && rewrite_page(m.pc)) return true;
   const uint64_t at = m.pc;
   if (g_x1 && x1(m, insn)) {
     // --log missing: what is still done here, a thousand times the price of an instruction.

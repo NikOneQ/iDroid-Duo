@@ -11,12 +11,36 @@ namespace idroid::plain_forms {
 
 struct Lacks {
   bool address_pac, rcpc, cntpct;
+  bool x1 = false;  // the A20's code (arm64e.x1): PAC-LR and checked pointer arithmetic
 };
+
+// The plain form of an arm64e.x1 instruction no Arm processor of a phone has, or 0: the rules
+// are tools/fwprep/cache.go's plainX1, which does the same to the shared cache ahead of time.
+// PAC-LR signs and checks nothing without keys (a NOP, its returns a RET); ADDPT and its like
+// compute the same as ADD where no tag changes. What has no plain form (an ADDPT shifted by more
+// than 4 through SP) is done in software (isa_compat.cpp: x1).
+inline uint32_t plain_x1(uint32_t w) {
+  constexpr uint32_t kNop = 0xd503201fu, kRet = 0xd65f03c0u;
+  const uint32_t key = w & 0xfffffbffu;
+  if (key == 0xdac183feu || key == 0xdac1a3feu || key == 0xdac18bfeu || key == 0xdac1bbfeu ||
+      (w & 0xfffff81fu) == 0xdac1901eu || (w & 0xffc0001fu) == 0xf380001fu)
+    return kNop;
+  if ((w & 0xffc0001fu) == 0x5500001fu || ((w & 0xfffffbe0u) == 0xd65f0be0u && (w & 31) != 31)) return kRet;
+  if ((w & 0xbfe0e000u) == 0x9a002000u) {
+    const uint32_t op = w & (1u << 30), operands = w & 0x001f1fffu;
+    if ((w >> 10 & 7) <= 4) return 0x8b206000u | op | operands;  // ADD/SUB (extended), UXTX
+    return (w & 31) == 31 || (w >> 5 & 31) == 31 ? 0 : 0x8b000000u | op | operands;
+  }
+  if ((w & 0xffe00000u) == 0x9b600000u) return w & ~0x00600000u;  // MADDPT, MSUBPT: MADD, MSUB
+  return 0;
+}
 
 // The plain form of w, which does what ikernel does for it in software where the address keys are
 // off (isa_compat.cpp), or 0 where it has none or is no such instruction: as plainPauth, plainLdapr
 // and Options.NoPauth in tools/fwprep/cache.go have it for the shared cache.
 inline uint32_t plain_form(uint32_t w, Lacks lacks) {
+  if (lacks.x1)
+    if (const uint32_t p = plain_x1(w)) return p;
   if (lacks.address_pac) {
     if (w == 0xd65f0bffu || w == 0xd65f0fffu) return 0xd65f03c0u;  // RETAA, RETAB: RET
     const uint32_t branch = w & 0xffdff800u;
@@ -45,7 +69,9 @@ inline uint32_t plain_form(uint32_t w, Lacks lacks) {
 inline bool is_plain(uint32_t w) {
   return w == 0xd65f03c0u || w == 0xd503201fu || (w & 0xffdffc1fu) == 0xd61f0000u ||
          (w & 0xffc00000u) == 0xf9400000u || (w & 0xffe00000u) == 0xf8400000u ||
-         (w & 0x3ffffc00u) == 0x08dffc00u || (w & 0xffffffe0u) == 0xd53be040u;
+         (w & 0x3ffffc00u) == 0x08dffc00u || (w & 0xffffffe0u) == 0xd53be040u ||
+         (w & 0xbfe0e000u) == 0x8b206000u || (w & 0xbfe0e000u) == 0x8b000000u ||  // plain_x1's ADD, SUB
+         (w & 0xffe00000u) == 0x9b000000u;                                          // and MADD, MSUB
 }
 
 // Protected by the caller's lock. Keep only complete instruction words.

@@ -59,8 +59,6 @@ int map_dylinker(const char* guest_path, Image* out);
 // keepOriginals): for the program that tests corecrypto, which hashes its own code.
 void map_originals(const char* guest_dir);
 void rewrite_tpidrro(uint64_t addr, uint64_t len);
-// Makes the arm64e.x1 instructions of an image mapped at addr plain ones, where the host has none.
-void rewrite_x1(uint64_t addr, uint64_t len);
 // Maps a thin or fat arm64/arm64e MH_EXECUTE. Returns 0 or a Darwin errno.
 int map_executable(const char* guest_path, Image* out);
 

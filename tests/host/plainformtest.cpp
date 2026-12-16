@@ -69,6 +69,22 @@ constexpr Case kCntpct[] = {
     {"mrs x0, cntfrq_el0: left", 0xd53be000u, 0},
 };
 
+constexpr Case kX1[] = {
+    {"paciasppc -> nop", 0xdac1a3feu, 0xd503201fu},
+    {"pacibsppc -> nop", 0xdac1a7feu, 0xd503201fu},
+    {"pacnbiasppc -> nop", 0xdac183feu, 0xd503201fu},
+    {"autiasppcr x1 -> nop", 0xdac1903eu, 0xd503201fu},
+    {"retaasppc label -> ret", 0x5500021fu, 0xd65f03c0u},
+    {"retabsppcr x2 -> ret", 0xd65f0fe2u, 0xd65f03c0u},
+    {"addpt x0, x1, x2 -> add x0, x1, x2, uxtx", 0x9a022020u, 0x8b226020u},
+    {"subpt x0, sp, x2 -> sub x0, sp, x2, uxtx", 0xda0223e0u, 0xcb2263e0u},
+    {"addpt x0, x1, x2, lsl #5 -> add, lsl #5", 0x9a023420u, 0x8b021420u},
+    {"addpt x0, sp, x2, lsl #5: none", 0x9a0237e0u, 0},
+    {"maddpt x0, x1, x2, x3 -> madd", 0x9b620c20u, 0x9b020c20u},
+    {"retaa: not x1, left", 0xd65f0bffu, 0},
+    {"add x0, x1, x2: left", 0x8b020020u, 0},
+};
+
 template <size_t N>
 void test_cases(const char* what, const Case (&cases)[N], Lacks lacks) {
   bool right = true, known = true, none = true;
@@ -189,6 +205,7 @@ int main() {
   test_cases("without PAuth", kPauth, {.address_pac = true, .rcpc = false, .cntpct = false});
   test_cases("without RCpc", kRcpc, {.address_pac = false, .rcpc = true, .cntpct = false});
   test_cases("trapped CNTPCT_EL0", kCntpct, {.address_pac = false, .rcpc = false, .cntpct = true});
+  test_cases("the A20's arm64e.x1", kX1, {.address_pac = false, .rcpc = false, .cntpct = false, .x1 = true});
   test_sections();
   test_corecrypto_kept();
   test_ranges();
