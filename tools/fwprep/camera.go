@@ -19,7 +19,44 @@ type cameraLens struct {
 	HasAutoFocus                        *bool
 }
 
+// The phone's capture profile (board D27). The guest provider reads this path on every device.
 const cameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist"
+
+// The iPad's (iPad14,1, board J310), which CMCapture itself reads there.
+const padCameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/J310/AVCaptureSession.plist"
+
+// The lens names the app's inventory uses, and what the guest provider makes of each: the stream
+// byte its open of the kernel's device sends the app (iDroidStream) and the Fig port type its
+// stream answers (iDroidPortType). "Back Ultra Wide Camera" is the back camera at its widest zoom
+// ratio (the app's CameraLink.widestZoom); its D27 device is the profile's ultra wide one.
+const ultraWideCamera = "Back Ultra Wide Camera"
+
+// An iPad's only front camera (Center Stage), which becomes the "Front Camera".
+const padFrontCamera = "Front Ultra Wide Camera"
+
+var cameraLensKinds = map[string]struct {
+	stream int
+	port   string
+}{
+	"Back Camera":   {5, "PortTypeBack"},
+	ultraWideCamera: {6, "PortTypeBackSuperWide"},
+	"Front Camera":  {7, "PortTypeFront"},
+}
+
+// profileLensName is the inventory's name of the D27 profile device `unique`, or "" for none: the
+// wide lenses by their own names, and the ultra wide one by any name that says so.
+func profileLensName(unique string) string {
+	switch unique {
+	case "Back Camera", "Front Camera", ultraWideCamera:
+		return unique
+	}
+	folded := strings.ToLower(strings.ReplaceAll(unique, " ", ""))
+	if strings.HasPrefix(folded, "back") && (strings.Contains(folded, "ultrawide") || strings.Contains(folded, "superwide")) &&
+		!strings.Contains(folded, "dual") && !strings.Contains(folded, "triple") {
+		return ultraWideCamera
+	}
+	return ""
+}
 
 func cameraCmd(args []string) error {
 	if len(args) != 3 {
@@ -34,13 +71,17 @@ func cameraCmd(args []string) error {
 		return err
 	}
 	for name, lens := range lenses {
-		if (name != "Front Camera" && name != "Back Camera") || lens.Width <= 0 || lens.Height <= 0 ||
+		if _, known := cameraLensKinds[name]; !known || lens.Width <= 0 || lens.Height <= 0 ||
 			lens.Width > 4096 || lens.Height > 4096 || lens.Width*lens.Height > 4096*3072 || (lens.Width|lens.Height)&1 != 0 {
 			return fmt.Errorf("unsupported camera %q geometry %dx%d", name, lens.Width, lens.Height)
 		}
 	}
 	root := args[0]
-	path := filepath.Join(root, cameraProfile)
+	// An iPad root has its own board's profile (and, after this, our D27 copy of it).
+	path := filepath.Join(root, padCameraProfile)
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		path = filepath.Join(root, cameraProfile)
+	}
 	original := path + ".idroid-original"
 	source, err := os.ReadFile(original)
 	if os.IsNotExist(err) {
@@ -73,8 +114,24 @@ func cameraCmd(args []string) error {
 	if err = writeCameraFile(path, profile); err != nil {
 		return err
 	}
+	if provided := filepath.Join(root, cameraProfile); provided != path {
+		if err = os.MkdirAll(filepath.Dir(provided), 0755); err != nil {
+			return err
+		}
+		if err = writeCameraFile(provided, profile); err != nil {
+			return err
+		}
+	}
 	if err = defaultCameraEncoding(root); err != nil {
 		return err
+	}
+	// The D27 guest selects robust panorama without a working robust processor.
+	// Its high-resolution result then lacks CropRect and Camera crashes on stop.
+	// Use the standard assembler for the bridged stream.
+	if path == filepath.Join(root, cameraProfile) && lenses["Back Camera"].Width > 0 {
+		if err = seedCameraPreference(root, "com.apple.act.plist", "robustPano.enable", false); err != nil {
+			return err
+		}
 	}
 	return publishCameraServices(filepath.Join(root, registryDir, registryFile))
 }
@@ -86,16 +143,53 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 	}
 	devices, _ := profile["AVCaptureDevices"].([]any)
 	var active []any
+	seen := map[string]bool{}
+	// The back camera's preset names, which the ultra wide device takes where it has none.
+	backPresets := map[string]any{}
+	hasFront := false
 	for _, entry := range devices {
 		device, _ := entry.(map[string]any)
-		name, _ := device["uniqueName"].(string)
+		switch unique, _ := device["uniqueName"].(string); unique {
+		case "Back Camera":
+			multi, _ := device["MultiStream"].(map[string]any)
+			backPresets, _ = multi["AVCaptureSessionPresets"].(map[string]any)
+		case "Front Camera":
+			hasFront = true
+		}
+	}
+	for _, entry := range devices {
+		device, _ := entry.(map[string]any)
+		unique, _ := device["uniqueName"].(string)
+		name := profileLensName(unique)
+		if unique == padFrontCamera && !hasFront {
+			// Presented as the phone's front camera: under its own name, with the phone's port
+			// type, iPadOS never opened it. Its distortion correction is the Apple ISP's.
+			name = "Front Camera"
+			device["uniqueName"] = name
+			delete(device, "geometricDistortionCorrection")
+			delete(device, "GeometricDistortionCorrectionExpandsImageDimensions")
+		}
 		lens, ok := lenses[name]
-		if !ok {
+		if !ok || seen[name] {
 			continue
 		}
+		seen[name] = true
 		multi, _ := device["MultiStream"].(map[string]any)
 		presets, _ := multi["AVCaptureSessionPresets"].(map[string]any)
+		if len(presets) == 0 && name == ultraWideCamera {
+			// D27's ultra wide device has no presets of its own (an S24 Ultra's firmware): it
+			// takes the back camera's names, each set to this lens's own format below.
+			presets = map[string]any{}
+			for p := range backPresets {
+				presets[p] = map[string]any{}
+			}
+		}
 		if len(presets) == 0 {
+			if name == ultraWideCamera { // optional: only this lens is left out
+				fmt.Fprintf(os.Stderr, "camera: %s has no D27 session presets; left out\n", name)
+				delete(seen, name)
+				continue
+			}
 			return nil, fmt.Errorf("%s has no D27 session presets", name)
 		}
 		format := fmt.Sprintf("%dx%d", lens.Width, lens.Height)
@@ -132,9 +226,18 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 			}
 		}
 		device["iDroidLensProperties"] = props
+		kind := cameraLensKinds[name]
+		device["iDroidStream"] = kind.stream
+		device["iDroidPortType"] = kind.port
 		active = append(active, device)
 	}
-	if len(active) == 0 || len(active) != len(lenses) {
+	// The ultra wide lens is optional: a profile without its device keeps the other two.
+	want := len(lenses)
+	if _, wide := lenses[ultraWideCamera]; wide && !seen[ultraWideCamera] {
+		fmt.Fprintf(os.Stderr, "camera: the D27 profile has no ultra wide device; %s left out\n", ultraWideCamera)
+		want--
+	}
+	if len(active) == 0 || len(active) != want {
 		return nil, fmt.Errorf("no matching D27 profile for the available lenses")
 	}
 	profile["AVCaptureDevices"] = active
@@ -180,7 +283,11 @@ func writeCameraFile(path string, data []byte) error {
 // The D27 software capture path can encode JPEG. Only seed the default when
 // the guest user has not already selected a capture format.
 func defaultCameraEncoding(root string) error {
-	path := filepath.Join(root, "private/var/mobile/Library/Preferences/com.apple.camera.plist")
+	return seedCameraPreference(root, "com.apple.camera.plist", "CAMUserPreferenceCaptureEncodingBehavior", 1)
+}
+
+func seedCameraPreference(root, file, key string, value any) error {
+	path := filepath.Join(root, "private/var/mobile/Library/Preferences", file)
 	prefs := map[string]any{}
 	raw, err := os.ReadFile(path)
 	if err == nil {
@@ -190,13 +297,15 @@ func defaultCameraEncoding(root string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if _, ok := prefs["CAMUserPreferenceCaptureEncodingBehavior"]; ok {
+	if _, ok := prefs[key]; ok {
 		return nil
 	}
-	prefs["CAMUserPreferenceCaptureEncodingBehavior"] = 1
-	// CameraUI otherwise migrates Most Compatible back to High Efficiency
-	// on first launch, requesting a file type the software encoder lacks.
-	prefs["CAMUserPreferenceDidPerformSpatialOverCaptureHighEfficiencyUpgrade"] = true
+	prefs[key] = value
+	if key == "CAMUserPreferenceCaptureEncodingBehavior" {
+		// CameraUI otherwise migrates Most Compatible back to High Efficiency
+		// on first launch, requesting a file type the software encoder lacks.
+		prefs["CAMUserPreferenceDidPerformSpatialOverCaptureHighEfficiencyUpgrade"] = true
+	}
 	out, err := plist.Marshal(prefs, plist.BinaryFormat)
 	if err != nil {
 		return err

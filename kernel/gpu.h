@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "gpu_link.h"
+
 namespace idroid::gpu {
 
 // The class of the accelerator's registry entry Metal matches.
@@ -31,6 +33,9 @@ bool use_record(const char* host_path);
 bool use_host(const char* socket_path);
 // Whether there is a device: the registry has the accelerator only then.
 bool present();
+// --gpu-only NAME (repeatable): only these programs may see an accelerator.
+void allow_only(const char* program);
+bool restricted();
 // --gpu-not NAME: a program (its file's name) that finds no accelerator, so Metal gives it no
 // device, as in a boot without a GPU. For one whose use of it the host's driver cannot take.
 void keep_from(const char* program);
@@ -45,6 +50,9 @@ int32_t open(uint32_t type);
 void close(uint32_t type);
 // Forgets this process's context (exec: the address space is gone).
 void reset();
+// Keep clientless socket ownership stable across the host fork, including calls in flight.
+void before_fork();
+void after_fork(bool child);
 // In a fork's child: the parent's client and context are not its own.
 void reset_after_fork();
 
@@ -92,6 +100,11 @@ bool present_surface(uint32_t surface, bool* copied = nullptr, uint64_t since_ns
 // that follow. Costs nothing to say often: it passes one on every 100 ms.
 void touched();
 
+// The single-layer case with no outstanding release from the previous swap.
+gpulink::SwapResult swap_surface(uint32_t surface, uint64_t since_ns, uint64_t period_ns,
+                                 uint64_t wait_name, uint64_t wait_value, uint32_t timeout_ms,
+                                 uint64_t signal_name, uint64_t signal_value);
+
 // ---- surfaces in place (with a host) -------------------------------------------------------------
 //
 // The GPU works on an IOSurface's own pages where they are bytes of the host's surface RAM, one
@@ -114,5 +127,13 @@ bool surface_gone(uint32_t id);
 // past 64 and at most a page, else IOSurface's own 64. It is 64 without a device. Set before the
 // first fork, and so the same in every process.
 uint32_t surface_row_alignment();
+// Has CoreVideo lay out its buffers' rows at surface_row_alignment() too: writes the guest's
+// preference com.apple.corevideo corevideo_minimum_alignment (in /Library/Preferences, every
+// user's) under the root. CoreVideo aligns the bytes per row of the buffers it makes to the least
+// common multiple of that preference (64 where it is not set) and what the creator asks for, and
+// never asks IOSurface for its alignment: at 64 bytes, the surfaces of CVPixelBufferPools (the
+// camera's frames) are copies for the GPU. Called once at boot, before launchd, so that cfprefsd
+// reads it as it starts.
+void write_corevideo_alignment();
 
 }  // namespace idroid::gpu

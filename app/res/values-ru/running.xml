@@ -2,7 +2,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="running_channel">Система работает</string>
-    <string name="running_title">%1$s работает</string>
-    <string name="running_text">Продолжает работать в фоне. Нажмите, чтобы вернуться.</string>
-    <string name="running_stop">Выключить %1$s</string>
+    <string name="running_title">iOS работает</string>
+    <string name="running_text">Работает в фоне, чтобы шли уведомления и таймеры.</string>
 </resources>
