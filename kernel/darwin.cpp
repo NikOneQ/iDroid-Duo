@@ -272,6 +272,21 @@ static bool in_app_bundles(const char* host_path) {
   return !strncmp(host_path, path::root(), root) && !strncmp(host_path + root, kApps, sizeof kApps - 1);
 }
 
+// Whether host_path is a file of the data volume (/private/var) with no owner recorded, outside
+// the installed apps. Such a file counts as root's (default_owner), yet on a device it is often
+// the service's own: a root made by an ikernel that ran every service as root, or copied without
+// its attributes, has trustd's ocspcache.sqlite3 and securityd's keychain-2.db (mode 0600) so.
+// access(W_OK) refused there made Apple's SQLite open the -shm read-only and wait for a write
+// lock it can never get: installd waited on trustd, lsd on installd, SpringBoard on lsd.
+bool unrecorded_owner_in_data(const char* host_path) {
+  static constexpr char kVar[] = "/private/var/";
+  const size_t root = path::root_len() > 1 ? path::root_len() : 0;
+  if (strncmp(host_path, path::root(), root) || strncmp(host_path + root, kVar, sizeof kVar - 1)) return false;
+  if (in_app_bundles(host_path)) return false;
+  uint32_t own[2];
+  return getxattr(host_path, kOwnerAttr, own, sizeof own) != static_cast<ssize_t>(sizeof own);
+}
+
 // An app runs as mobile and does not own its bundle, so iOS refuses it changes there. Only
 // mobile and only the apps' directory are asked: elsewhere a file recorded as root's here is
 // often a service's own on a device, and the full check would refuse that service.

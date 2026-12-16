@@ -456,7 +456,10 @@ int access_guest(const char* host_path, int mode, bool use_effective) {
     if ((mode & X_OK) && !S_ISDIR(st.st_mode) && !(st.st_mode & 0111)) return d::EACCES_;
     return 0;
   }
-  const int shift = st.st_uid == uid ? 6 : st.st_gid == gid ? 3 : 0;
+  // A data file with no owner on record is root's only by default: the service asking is
+  // taken for its owner, as open() takes it (darwin::unrecorded_owner_in_data).
+  const bool owner = st.st_uid == uid || (st.st_uid == 0 && d::unrecorded_owner_in_data(host_path));
+  const int shift = owner ? 6 : st.st_gid == gid ? 3 : 0;
   const uint32_t bits = (static_cast<uint32_t>(st.st_mode) >> shift) & 7;
   if ((mode & R_OK) && !(bits & 4)) return d::EACCES_;
   if ((mode & W_OK) && !(bits & 2)) return d::EACCES_;

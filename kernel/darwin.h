@@ -83,6 +83,8 @@ int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow = t
 // Puts the guest's mode into a host stat result (owner/mode lookups can be skipped when unneeded).
 void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool follow = true,
                       bool need_owner = true, bool need_mode = true);
+// Whether host_path, in the data volume and outside the installed apps, has no recorded owner.
+bool unrecorded_owner_in_data(const char* host_path);
 // Guest file owner (kept in an xattr; the host's is the App's). A new file is its creator's.
 // Returns 0 or a Darwin errno when the owner could not be recorded (a symbolic link's
 // cannot: Linux gives a link no user xattrs, and answers EPERM).
