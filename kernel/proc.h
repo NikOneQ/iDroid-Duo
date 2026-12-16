@@ -37,6 +37,10 @@ void record_exec_image(const char* guest_path, char* canonical_out, size_t canon
 
 // The guest process is ending (exit or a fatal signal): release its kernel objects.
 void on_exit(int status);
+// Records a suspected culprit tweak .dylib from a SpringBoard crash backtrace (or loaded list)
+// so the safe-mode fallback notice can report which tweak to remove in Sileo.
+void note_tweak_culprit(const char* dylib_name, bool from_backtrace);
+
 // Does not return on a thread of a process that another of its threads is ending.
 void stay_if_ending();
 
@@ -178,6 +182,8 @@ extern bool g_guest_env_all[16];
 extern int g_nguest_env;
 // Room for what guest_env adds: --oslog's two, --guest-env's 16, the panel's two, one library.
 inline constexpr int kGuestEnvMax = 21;
+extern bool g_sileo_enabled;  // read-only boot decision for the installer
+extern bool g_tweaks_enabled;
 // --refresh HZ, as the variable Core Animation reads its display's beat from (null: none):
 // added to the environment of every program.
 extern const char* g_panel_env;
@@ -196,6 +202,8 @@ int32_t asid_of_pid(int32_t pid);
 // Whether a sandbox profile has been applied to a process (at spawn, or by itself).
 void set_sandboxed();
 bool sandboxed(int32_t pid);
+// Whether the managed opt-in ElleKit tweak injector was applied to this process by ikernel.
+bool tweak_injected(int32_t pid);
 // The sandbox data container path of a process (empty if uncontainerized).
 void set_container(int32_t pid, const char* path);
 bool container_of_pid(int32_t pid, char* out, size_t cap);
