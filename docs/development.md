@@ -110,6 +110,8 @@ Options accepted by `ikernel` (via `scripts/boot.sh [options]`, `scripts/run.sh`
 | `--only PROG,…` | Trace only the named programs |
 | `--guest-env K=V` | Add an environment variable to traced programs (`OS_ACTIVITY_DT_MODE=1` routes `os_log` to `stderr`) |
 | `--system-env K=V` | Add an environment variable to every program, whatever `--only` names (the app passes the GPU's settings this way, so tracing a few programs leaves rendering alone) |
+| `--oslog PROG,…` | These programs' `os_log` (and whatever else they write to stdout/stderr) in the kernel log, `[pid N fd 2] …`; `*` names every program. Leaves other programs' environment alone, so it works for a normal boot (from SukiDroid) |
+| `--oslog-level info\|debug` | Also the info or debug messages of the `--oslog` programs |
 | `--probe ADDR[:HITS[:REG:OFF[:OFF2]]]` | Log registers (and optional memory dereference) when execution hits a guest address |
 | `--probe-after N` | Delay `--probe` activation until `N` traps have elapsed |
 | `--poke ADDR=INSN` | Patch a 32-bit instruction at a guest address |

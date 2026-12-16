@@ -176,6 +176,8 @@ bool assumed_identity();
 extern const char* g_guest_env[16];
 extern bool g_guest_env_all[16];
 extern int g_nguest_env;
+// Room for what guest_env adds: --oslog's two, --guest-env's 16, the panel's two, one library.
+inline constexpr int kGuestEnvMax = 21;
 // --refresh HZ, as the variable Core Animation reads its display's beat from (null: none):
 // added to the environment of every program.
 extern const char* g_panel_env;

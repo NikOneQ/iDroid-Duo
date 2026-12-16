@@ -241,11 +241,19 @@ bool only_matches(const char* gpath) {
   return false;
 }
 
-// The strings added to a program's environment, into `out` (room for 18): the --system-env
-// ones, the --guest-env ones unless --only names other programs (some daemons do not survive
-// a changed environment), and the panel's, which every program gets. Returns how many.
+// The strings added to a program's environment, into `out` (room for kGuestEnvMax): os_log on
+// stderr (at --oslog-level's level) for the programs --oslog names, the --system-env ones,
+// the --guest-env ones unless --only names other programs (some daemons do not survive a
+// changed environment), and the panel's, which every program gets. Returns how many.
 int guest_env(const char* gpath, const char** out) {
   int n = 0;
+  {
+    const char* base = strrchr(gpath, '/');
+    if (g_oslog_only[0] && program_listed(g_oslog_only, base ? base + 1 : gpath)) {
+      out[n++] = "OS_ACTIVITY_DT_MODE=1";
+      if (g_oslog_level_env[0]) out[n++] = g_oslog_level_env;
+    }
+  }
   const bool traced = only_matches(gpath);
   for (int i = 0; i < g_nguest_env; ++i) {
     if (!g_guest_env_all[i] && !traced) continue;
@@ -1000,7 +1008,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     }
   }
   const char* spawn_path = spawn_has_chdir ? gpath : canonical;
-  const char* added[19];  // --guest-env's 16, the panel's two, one library
+  const char* added[kGuestEnvMax];
   const int nadded = guest_env(spawn_path, added);
   char** envp = copy_strings(a[4], added, nadded);
   if (!spawn_container[0] && envp) {
@@ -1332,7 +1340,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   if (int e = path::resolve(gpath, true, hpath, canonical)) return trap::Sys::fail(e);
   if (access(hpath, X_OK) != 0) return trap::Sys::fail(d::err(errno));
   char** argv = copy_strings(a[1]);
-  const char* added[19];  // --guest-env's 16, the panel's two, one library
+  const char* added[kGuestEnvMax];
   const int nadded = guest_env(canonical, added);
   char** envp = copy_strings(a[2], added, nadded);
   // Other threads of the old image end with it (exec keeps only the calling thread).

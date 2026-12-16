@@ -1539,9 +1539,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         iovec iov{buf, len};
         return net_dgram_write(fd, &iov, 1);
       }
+      if (g_oslog_on && !guarded && (fd == 1 || fd == 2) && vm::range_in_guest(args[0], len))
+        oslog_write(proc::self_pid(), fd, static_cast<const char*>(buf), len);
       long r = pipe_write(fd, [&] { return write(fd, buf, len); },
                           [len](size_t written) { return written < len; });
-      if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2)) {
+      if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2) && !g_oslog_on) {
         // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
         logf("[pid %d fd %d] %.*s", proc::self_pid(), fd,
              static_cast<int>(len > 900 ? 900 : len), static_cast<char*>(buf));
@@ -1609,6 +1611,19 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           t[m] = 0;
           logf("  writev fd %d: %s", fd, t);
         }
+      }
+      if (g_oslog_on && !guarded && (fd == 1 || fd == 2) && count <= 64 &&
+          vm::range_in_guest(args[0], static_cast<size_t>(count) * sizeof(iovec))) {
+        // One message in several pieces (libsystem_trace's _os_trace_writev): logged whole.
+        char t[3000];
+        size_t m = 0;
+        for (int k = 0; k < count && m < sizeof t; ++k) {
+          size_t part = v[k].iov_len < sizeof t - m ? v[k].iov_len : sizeof t - m;
+          if (part && !vm::range_in_guest(reinterpret_cast<uint64_t>(v[k].iov_base), part)) break;
+          memcpy(t + m, v[k].iov_base, part);
+          m += part;
+        }
+        oslog_write(proc::self_pid(), fd, t, m);
       }
       if (dgram) return net_dgram_write(fd, v, count);
       auto short_write = [&](size_t written) {
