@@ -148,7 +148,7 @@ final class Kernel {
         android.content.SharedPreferences panelPrefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
         boolean camera = device != Device.PHONE || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true);
         boolean sileo = !safe && device == Device.PHONE
-                && panelPrefs.getBoolean(SileoBootstrap.ENABLED + device.model, false);
+                && panelPrefs.getBoolean(SileoBootstrap.ENABLED + device.model, SileoBootstrap.ON_BY_DEFAULT);
         GuestFiles.install(c, root, camera, sileo);
         sileo = sileo && SileoBootstrap.isInstalled(root);
         boolean tweaks = sileo && panelPrefs.getBoolean(SileoBootstrap.TWEAKS_ENABLED + device.model, false);

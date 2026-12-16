@@ -32,6 +32,8 @@ import java.util.zip.ZipFile;
  */
 final class SileoBootstrap {
     static final String ENABLED = "sileo_enabled_";
+    /** iDroid Duo: Sileo is on unless the user turns it off in the settings (upstream: opt-in). */
+    static final boolean ON_BY_DEFAULT = true;
     static final String TWEAKS_ENABLED = "tweaks_enabled_";
     static final String ASSET_ENTRY = "assets/sileo/jb.tar.gz";
 

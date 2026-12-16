@@ -517,7 +517,7 @@ public final class SettingsActivity extends Activity {
                 new java.io.File(getApplicationInfo().sourceDir), new java.io.File(Kernel.home(this), "root"))) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             String key = SileoBootstrap.ENABLED + Device.current(this).model;
-            boolean sileoOn = prefs.getBoolean(key, false);
+            boolean sileoOn = prefs.getBoolean(key, SileoBootstrap.ON_BY_DEFAULT);
             String tweaksKey = SileoBootstrap.TWEAKS_ENABLED + Device.current(this).model;
             boolean tweaksOn = sileoOn && prefs.getBoolean(tweaksKey, false);
             LinearLayout jbGroup = group(null);
