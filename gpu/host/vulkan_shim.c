@@ -16,6 +16,12 @@
 //
 // Where IDROID_VULKAN_ADAPT is set (gpu-host --adapt), the loader's functions are answered
 // through vulkan_adapt.c, which shows a Vulkan 1.1 or 1.2 driver to the runtime as a 1.3 one.
+//
+// Where IDROID_VULKAN_NO_FENCE_FD is set (gpu-host --no-fence-fd), VK_KHR_external_fence_fd is
+// not listed and no fence is exportable: metal2vulkan then waits for its submissions on its
+// timeline semaphores instead of a SYNC_FD of each one. On the Galaxy Z Fold8 (Adreno 840,
+// Qualcomm's driver, kernel 6.12) a SYNC_FD export of a submission's fence ends the phone's
+// kernel: Oops in kgsl_timeline_fence_alloc (msm_kgsl), a hard reboot a minute into iOS.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -30,6 +36,9 @@
 #include "vulkan_adapt.h"
 
 static PFN_vkGetInstanceProcAddr target;
+static PFN_vkEnumerateDeviceExtensionProperties real_enum_device_exts;
+static PFN_vkGetPhysicalDeviceExternalFenceProperties real_fence_props;
+static int no_fence_fd;
 static PFN_vkGetPhysicalDeviceProperties2 real_get_props2;
 static PFN_vkCreateDevice real_create_device;
 static int require_panvk;
@@ -98,6 +107,47 @@ static void open_loader(void) {
     }
     if (loader) target = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
     if (target) target = vulkan_adapt(target);
+    no_fence_fd = getenv("IDROID_VULKAN_NO_FENCE_FD") != NULL;
+    if (no_fence_fd) fprintf(stderr, "libidroid_vulkan: no fence exported as a SYNC_FD\n");
+}
+
+static const char FENCE_FD_EXT[] = "VK_KHR_external_fence_fd";
+
+// The driver's device extensions but VK_KHR_external_fence_fd (IDROID_VULKAN_NO_FENCE_FD).
+static VkResult VKAPI_CALL no_fence_fd_device_exts(VkPhysicalDevice pd, const char* layer, uint32_t* n,
+                                                   VkExtensionProperties* out) {
+    uint32_t all = 0;
+    VkResult r = real_enum_device_exts(pd, layer, &all, NULL);
+    if (r != VK_SUCCESS) return r;
+    VkExtensionProperties* got = calloc(all ? all : 1, sizeof *got);
+    if (!got) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    r = real_enum_device_exts(pd, layer, &all, got);
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
+        free(got);
+        return r;
+    }
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < all; i++)
+        if (strcmp(got[i].extensionName, FENCE_FD_EXT) != 0) got[kept++] = got[i];
+    if (!out) {
+        *n = kept;
+        free(got);
+        return VK_SUCCESS;
+    }
+    uint32_t k = *n < kept ? *n : kept;
+    memcpy(out, got, k * sizeof *out);
+    *n = k;
+    free(got);
+    return k < kept ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
+// No external handle type of a fence can be exported or imported.
+static void VKAPI_CALL no_fence_fd_props(VkPhysicalDevice pd, const VkPhysicalDeviceExternalFenceInfo* info,
+                                         VkExternalFenceProperties* out) {
+    real_fence_props(pd, info, out);
+    out->exportFromImportedHandleTypes = 0;
+    out->compatibleHandleTypes = 0;
+    out->externalFenceFeatures = 0;
 }
 
 // libadrenotools can silently fall back to the vendor driver if the custom driver fails to load.
@@ -130,6 +180,17 @@ vkGetInstanceProcAddr(VkInstance instance, const char* name) {
     pthread_once(&once, open_loader);
     if (!target) return NULL;
     PFN_vkVoidFunction fn = target(instance, name);
+    if (no_fence_fd && fn && name) {
+        if (strcmp(name, "vkEnumerateDeviceExtensionProperties") == 0) {
+            real_enum_device_exts = (PFN_vkEnumerateDeviceExtensionProperties)fn;
+            return (PFN_vkVoidFunction)no_fence_fd_device_exts;
+        }
+        if (strcmp(name, "vkGetPhysicalDeviceExternalFenceProperties") == 0 ||
+            strcmp(name, "vkGetPhysicalDeviceExternalFencePropertiesKHR") == 0) {
+            real_fence_props = (PFN_vkGetPhysicalDeviceExternalFenceProperties)fn;
+            return (PFN_vkVoidFunction)no_fence_fd_props;
+        }
+    }
     if (require_panvk && fn && name && strcmp(name, "vkCreateDevice") == 0) {
         real_create_device = (PFN_vkCreateDevice)fn;
         real_get_props2 =

@@ -431,7 +431,12 @@ final class Gpu {
 
     private static List<String> driver(Context c, Driver drv) {
         List<String> o = new ArrayList<>();
-        if (drv == Driver.SYSTEM) return o;
+        if (drv == Driver.SYSTEM) {
+            // Qualcomm's own driver ends the kernel where a fence is exported as a SYNC_FD
+            // (kgsl_timeline_fence_alloc, Galaxy Z Fold8): metal2vulkan waits on its semaphores.
+            if ("QTI".equalsIgnoreCase(android.os.Build.SOC_MANUFACTURER)) o.add("--no-fence-fd");
+            return o;
+        }
         String libs = c.getApplicationInfo().nativeLibraryDir;
         if (drv == Driver.PANVK) {
             Collections.addAll(o,

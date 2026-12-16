@@ -3691,7 +3691,7 @@ static void exit_on_sigterm() {
 // (vulkan_adapt.c): a 1.1 or 1.2 driver (Mali-G78's r38p0 on the Exynos 2100, 1.1) is shown
 // to the runtime as a 1.3 driver, with what 1.3 made core done through its extensions or by the
 // adapter.
-static bool use_driver(const char* dir, bool adapt) {
+static bool use_driver(const char* dir, bool adapt, bool no_fence_fd = false) {
   char exe[4096];
   ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
   if (n <= 0) return false;
@@ -3707,9 +3707,10 @@ static bool use_driver(const char* dir, bool adapt) {
     setenv("IDROID_VULKAN_HOOK_DIR", here.c_str(), 1);
   }
   if (adapt) setenv("IDROID_VULKAN_ADAPT", "1", 1);
+  if (no_fence_fd) setenv("IDROID_VULKAN_NO_FENCE_FD", "1", 1);
   setenv("LD_PRELOAD", shim.c_str(), 1);
   if (!dlopen(shim.c_str(), RTLD_NOW | RTLD_GLOBAL)) {
-    fprintf(stderr, "gpu-host: %s: %s\n", dir ? "--driver" : "--adapt", dlerror());
+    fprintf(stderr, "gpu-host: %s: %s\n", dir ? "--driver" : adapt ? "--adapt" : "--no-fence-fd", dlerror());
     return false;
   }
   if (dir) fprintf(stderr, "gpu-host: Vulkan through the driver in %s\n", driver.c_str());
@@ -3736,7 +3737,7 @@ int main(int argc, char** argv) {
   int arg = 1;
   const char* relay = nullptr;
   const char* driver = nullptr;
-  bool adapt = false;
+  bool adapt = false, no_fence_fd = false;
   uint32_t mode_width = 1170, mode_height = 2532;
   uint64_t surface_ram_mib = 1024;
   for (; arg < argc && argv[arg][0] == '-'; arg++) {
@@ -3770,6 +3771,8 @@ int main(int argc, char** argv) {
       driver = argv[++arg];
     } else if (!strcmp(argv[arg], "--adapt")) {
       adapt = true;
+    } else if (!strcmp(argv[arg], "--no-fence-fd")) {
+      no_fence_fd = true;
     } else if (!strcmp(argv[arg], "--no-batch")) {
       g_batch = false;
     } else if (!strcmp(argv[arg], "--no-frame-hint")) {
@@ -3781,7 +3784,7 @@ int main(int argc, char** argv) {
   if (argc - arg != 1) {
     fprintf(stderr,
             "usage: gpu-host [-v] [--trace|--trace-draws] [--display RELAY [--mode WxH]] [--surface-ram MiB] [--no-batch]\n"
-            "                [--no-frame-hint] [--driver DIR] [--adapt] SOCKET\n"
+            "                [--no-frame-hint] [--driver DIR] [--adapt] [--no-fence-fd] SOCKET\n"
             "  SOCKET           \"@name\" is a socket in the abstract namespace\n"
             "  --surface-ram N  the IOSurfaces' memory, which the GPU uses in place: N MiB (1024; 0: none,\n"
             "                   every surface is copied)\n"
@@ -3798,12 +3801,13 @@ int main(int argc, char** argv) {
             "  --driver DIR     Vulkan through the driver in DIR (libvulkan_freedreno.so) in place of the\n"
             "                   device's own, by libidroid_vulkan.so beside this program\n"
             "  --adapt          show Vulkan 1.1 and 1.2 drivers to the runtime as 1.3\n"
+            "  --no-fence-fd    no fence exported as a SYNC_FD (vulkan_shim.c says why)\n"
             "  --display RELAY  the panel's pictures go to the app as the GPU's buffers; RELAY is the\n"
             "                   command that runs the display link's relay as the app's user\n");
     return 2;
   }
   const char* path = argv[arg];
-  if ((driver || adapt) && !use_driver(driver, adapt)) return 1;
+  if ((driver || adapt || no_fence_fd) && !use_driver(driver, adapt, no_fence_fd)) return 1;
   signal(SIGPIPE, SIG_IGN);
   sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;
