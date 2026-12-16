@@ -585,7 +585,11 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	}
 	// On the OLED phone the same interface is a virtual control, not a claim
 	// about the physical panel. Without it CoreBrightness ignores slider changes.
-	if node := find(tree, "backlight"); node != nil && (lcd(dt) || strings.HasPrefix(cstr(m), "iPhone")) {
+	// Only where the backlight node has the panel's calibration (LmaxProduct...): the iPhone
+	// Duo's has none (its two panels' are under core-brightness), and CoreBrightness then ends
+	// backboardd at boot on a brightness table of a shape it does not take.
+	if node := find(tree, "backlight"); node != nil && (lcd(dt) ||
+		(strings.HasPrefix(cstr(m), "iPhone") && hasProp(node, "LmaxProduct"))) {
 		node.children = append(node.children, backlightService(node, id))
 	}
 	// The platform expert is named after the board and carries the device tree root's model
@@ -717,6 +721,12 @@ func hidService(id *ids, name, product string, page, usage uint64, extra vDict) 
 // itself, as locationd looks it up: device motion on Apple's motion page (whose latest sample
 // locationd reads through IOHIDLib's FastPath) and the sensor page's device orientation. All
 // fed by the host's sensors.
+// hasProp says whether the node itself has the property.
+func hasProp(n *regNode, prop string) bool {
+	v, _ := n.props.get(prop)
+	return v != nil
+}
+
 // nodeWith is the first node of the tree that has the property.
 func nodeWith(n *regNode, prop string) *regNode {
 	if v, _ := n.props.get(prop); v != nil {
@@ -857,7 +867,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "8-duo10\n"
+const registryVersion = "8-duo11\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
