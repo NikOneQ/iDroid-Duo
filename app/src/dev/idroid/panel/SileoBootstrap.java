@@ -14,6 +14,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -21,21 +22,27 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Set;
-import java.util.zip.GZIPInputStream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /**
  * Opt-in Procursus rootless bootstrap and Sileo runtime management under {@code private/var/jb},
  * isolated from Android framework APIs so host unit tests can exercise extraction, upgrade
- * preservation and virtual package repair directly.
+ * preservation and virtual package repair directly. Neither is part of iDroid or of its APK:
+ * SileoDownload fetches them from their projects when the user turns the setting on.
  */
 final class SileoBootstrap {
     static final String ENABLED = "sileo_enabled_";
     /** iDroid Duo: Sileo is on unless the user turns it off in the settings (upstream: opt-in). */
     static final boolean ON_BY_DEFAULT = true;
     static final String TWEAKS_ENABLED = "tweaks_enabled_";
-    static final String ASSET_ENTRY = "assets/sileo/jb.tar.gz";
+
+    /**
+     * Where the first installation comes from: the tar archive of what goes under
+     * {@code private/var/jb}, made by {@code fwprep sileo tar} of the files SileoDownload
+     * fetched. Its {@code close} fails for an archive that was not written whole.
+     */
+    interface Archive {
+        InputStream open() throws IOException;
+    }
 
     interface ModeSetter {
         void setMode(File f, int mode, boolean directory) throws IOException;
@@ -47,15 +54,6 @@ final class SileoBootstrap {
         return new File(root.getParentFile(), ".sileo-installing");
     }
 
-    static boolean available(File apk, File root) {
-        if (isInstalled(root)) return true;
-        try (ZipFile zip = new ZipFile(apk)) {
-            return zip.getEntry(ASSET_ENTRY) != null;
-        } catch (IOException e) {
-            return false;
-        }
-    }
-
     static boolean isInstalled(File root) {
         File jb = new File(root, "private/var/jb");
         if (Files.exists(pending(root).toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
@@ -63,68 +61,43 @@ final class SileoBootstrap {
                 || new File(jb, ".installed_dopamine").isFile();
     }
 
-    static void installOrRefresh(File apkArchive, File root, boolean enabled) throws IOException {
-        installOrRefresh(apkArchive, root, enabled, SileoBootstrap::setPosixMode);
+    static void installOrRefresh(Archive archive, File root, boolean enabled) throws IOException {
+        installOrRefresh(archive, root, enabled, SileoBootstrap::setPosixMode);
     }
 
     /**
-     * Installs the bundled rootless bootstrap on first opt-in, or refreshes only iDroid's
-     * managed runtime shims when {@code private/var/jb} is already initialized so user-removed
-     * packages, repositories, and even an uninstalled Sileo.app are never restored on upgrade.
+     * Installs the downloaded rootless bootstrap on first opt-in ({@code archive}, null when
+     * nothing is downloaded), or refreshes only iDroid's managed runtime shims when
+     * {@code private/var/jb} is already initialized so user-removed packages, repositories,
+     * and even an uninstalled Sileo.app are never restored on upgrade.
      */
-    static void installOrRefresh(File apkArchive, File root, boolean enabled, ModeSetter modes)
+    static void installOrRefresh(Archive archive, File root, boolean enabled, ModeSetter modes)
             throws IOException {
         if (!enabled) return;
         File jb = new File(root, "private/var/jb");
-        File stamp = new File(root, "System/Library/Caches/idroid/.sileo-stamp");
         boolean initialized = isInstalled(root);
 
-        if (apkArchive != null && apkArchive.isFile()) {
-            try (ZipFile apk = new ZipFile(apkArchive)) {
-                ZipEntry entry = apk.getEntry(ASSET_ENTRY);
-                if (entry != null) {
-                    String want = entry.getCrc() + ":" + entry.getSize() + "\n";
-                    if (!initialized) {
-                        if (!jb.isDirectory() && !jb.mkdirs()) {
-                            throw new IOException("cannot create " + jb);
-                        }
-                        // An archive can contain dpkg/status long before the last entry.
-                        // Mark only first extraction. Never replay it on an existing install.
-                        File installing = pending(root);
-                        Files.createDirectories(installing.getParentFile().toPath());
-                        if (!installing.isFile()) Files.createFile(installing.toPath());
-                        modes.setMode(jb, 0755, true);
-                        try (InputStream raw = apk.getInputStream(entry);
-                             GZIPInputStream gz = new GZIPInputStream(new BufferedInputStream(raw, 65536))) {
-                            extractTar(gz, jb, modes);
-                            // Read through the gzip trailer to verify its checksum.
-                            byte[] tail = new byte[8192];
-                            while (gz.read(tail) != -1) { }
-                        }
-                    }
-                    writeStampIfChanged(stamp, want);
-                } else if (!initialized) {
-                    return;
-                }
+        if (!initialized) {
+            if (archive == null) return;
+            if (!jb.isDirectory() && !jb.mkdirs()) {
+                throw new IOException("cannot create " + jb);
             }
-        } else if (!initialized) {
-            return;
+            // An archive can contain dpkg/status long before the last entry.
+            // Mark only first extraction. Never replay it on an existing install.
+            File installing = pending(root);
+            Files.createDirectories(installing.getParentFile().toPath());
+            if (!installing.isFile()) Files.createFile(installing.toPath());
+            modes.setMode(jb, 0755, true);
+            try (InputStream in = new BufferedInputStream(archive.open(), 65536)) {
+                extractTar(in, jb, modes);
+                // Read to the end, so that closing tells whether the archive was whole.
+                byte[] tail = new byte[8192];
+                while (in.read(tail) != -1) { }
+            }
         }
 
         refreshManagedRuntime(root, jb, modes);
         if (!initialized) Files.delete(pending(root).toPath());
-    }
-
-    private static void writeStampIfChanged(File stamp, String want) throws IOException {
-        if (stamp.isFile()) {
-            String have = new String(readAll(stamp), StandardCharsets.UTF_8);
-            if (want.equals(have)) return;
-        }
-        File parent = stamp.getParentFile();
-        if (parent != null && !parent.isDirectory()) parent.mkdirs();
-        try (OutputStream out = new FileOutputStream(stamp)) {
-            out.write(want.getBytes(StandardCharsets.UTF_8));
-        }
     }
 
     static void refreshManagedRuntime(File root, File jb, ModeSetter modes) throws IOException {
@@ -335,17 +308,39 @@ final class SileoBootstrap {
         return false;
     }
 
+    private static boolean parentInsideRoot(File dst, File destRoot, String rootCanon) throws IOException {
+        for (File cur = dst.getParentFile(); cur != null; cur = cur.getParentFile()) {
+            if (Files.exists(cur.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                if (Files.isSymbolicLink(cur.toPath()) && !Files.exists(cur.toPath())) {
+                    return false;
+                }
+                String canon = RealPath.canonical(cur);
+                if (!canon.equals(rootCanon) && !canon.startsWith(rootCanon + File.separator)) {
+                    return false;
+                }
+            }
+            if (cur.equals(destRoot)) return true;
+        }
+        return false;
+    }
+
     private static void mkdirs0755(File dir, File stopAt, ModeSetter modes) throws IOException {
         if (dir == null) return;
+        String stopCanon = RealPath.canonical(stopAt);
         if (!dir.isDirectory()) dir.mkdirs();
         for (File d = dir; d != null; d = d.getParentFile()) {
-            if (d.isDirectory()) modes.setMode(d, 0755, true);
+            if (d.isDirectory()) {
+                String canon = RealPath.canonical(d);
+                if (canon.equals(stopCanon) || canon.startsWith(stopCanon + File.separator)) {
+                    modes.setMode(d, 0755, true);
+                }
+            }
             if (d.equals(stopAt)) break;
         }
     }
 
     static void extractTar(InputStream in, File destRoot, ModeSetter modes) throws IOException {
-        String rootCanon = destRoot.getCanonicalPath();
+        String rootCanon = RealPath.canonical(destRoot);
         byte[] hdr = new byte[512];
         byte[] buf = new byte[65536];
         String nextPath = null;
@@ -386,12 +381,15 @@ final class SileoBootstrap {
             }
 
             File dst = new File(destRoot, name);
-            if (hasParentTraversal(name) || !dst.getPath().startsWith(destRoot.getPath() + File.separator)) {
+            if (hasParentTraversal(name)
+                    || !dst.getPath().startsWith(destRoot.getPath() + File.separator)
+                    || !parentInsideRoot(dst, destRoot, rootCanon)) {
                 skipTarPayload(in, size);
                 continue;
             }
 
             if (type == '5') {
+                if (Files.isSymbolicLink(dst.toPath())) Files.deleteIfExists(dst.toPath());
                 mkdirs0755(dst, destRoot, modes);
                 if (mode > 0) modes.setMode(dst, mode, true);
                 skipTarPayload(in, size);
@@ -405,10 +403,19 @@ final class SileoBootstrap {
                 while (relLink.startsWith("./")) relLink = relLink.substring(2);
                 while (relLink.startsWith("/")) relLink = relLink.substring(1);
                 File target = new File(destRoot, relLink);
+                boolean targetInside;
+                try {
+                    targetInside = !hasParentTraversal(relLink)
+                            && RealPath.canonical(target).startsWith(rootCanon + File.separator);
+                } catch (NoSuchFileException e) {
+                    // An unresolved source cannot be checked against the root. Skip this entry,
+                    // not the remainder of the archive, and leave any existing destination alone.
+                    skipTarPayload(in, size);
+                    continue;
+                }
                 mkdirs0755(dst.getParentFile(), destRoot, modes);
                 Files.deleteIfExists(dst.toPath());
-                if (!hasParentTraversal(relLink)
-                        && target.getCanonicalPath().startsWith(rootCanon + File.separator)) {
+                if (targetInside) {
                     try {
                         Files.createLink(dst.toPath(), target.toPath());
                     } catch (IOException | UnsupportedOperationException e) {
@@ -475,7 +482,7 @@ final class SileoBootstrap {
         int off = 0;
         while (off < dst.length) {
             int n = in.read(dst, off, dst.length - off);
-            if (n < 0) return off > 0;
+            if (n < 0) return false;
             off += n;
         }
         return true;

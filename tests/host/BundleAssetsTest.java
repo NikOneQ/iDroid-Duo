@@ -191,6 +191,33 @@ public final class BundleAssetsTest {
             check(new File(partialBundle, "reims-graphics").isFile());
             check(partialStamp.isFile());
 
+            // A dangling leaf is replaced without preventing later entries from installing.
+            Path danglingBundle = Files.createDirectory(tmp.resolve("dangling-leaf"));
+            Path missingTarget = danglingBundle.resolve("missing");
+            Path danglingPlist = Files.createSymbolicLink(danglingBundle.resolve("Info.plist"), missingTarget);
+            check(BundleAssets.install(cleanApk, "assets/reims-graphics.bundle/", danglingBundle.toFile(),
+                    false) == 2);
+            check(!Files.isSymbolicLink(danglingPlist));
+            check(!Files.exists(missingTarget));
+            check(java.util.Arrays.equals(plist, Files.readAllBytes(danglingPlist)));
+            check(java.util.Arrays.equals(MACHO_64, Files.readAllBytes(danglingBundle.resolve("reims-graphics"))));
+
+            // An unresolved parent skips only its own entry and prevents a partial stamp.
+            File nestedApk = tmp.resolve("nested.apk").toFile();
+            try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(nestedApk))) {
+                addEntry(zos, "assets/test/Contents/Info.plist", plist);
+                addEntry(zos, "assets/test/reims-graphics", MACHO_64);
+            }
+            Path partialNested = Files.createDirectory(tmp.resolve("dangling-parent"));
+            Path danglingParent = Files.createSymbolicLink(partialNested.resolve("Contents"),
+                    partialNested.resolve("missing"));
+            File nestedStamp = BundleAssets.stampFile(stampDir, "assets/test/", partialNested.toFile());
+            check(BundleAssets.install(nestedApk, "assets/test/", partialNested.toFile(), false,
+                    BundleAssetsTest::setPosix, nestedStamp) == 1);
+            check(Files.isSymbolicLink(danglingParent));
+            check(java.util.Arrays.equals(MACHO_64, Files.readAllBytes(partialNested.resolve("reims-graphics"))));
+            check(!nestedStamp.exists());
+
             // 10. Updated archive triggers re-extraction and refreshes the stamp.
             byte[] plistV2 = "<plist version=\"2\"/>".getBytes(StandardCharsets.UTF_8);
             try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(cleanApk))) {
@@ -223,6 +250,26 @@ public final class BundleAssetsTest {
             Files.write(data, changed);
             check(BundleAssets.install(cleanApk, "assets/test/", blocks, false) == 2);
             check(java.util.Arrays.equals(payload, Files.readAllBytes(data)));
+
+            // 12. A failed replacement leaves both the installed file and its .new sibling alone.
+            Files.write(data, changed);
+            Path sibling = Files.write(blocks.toPath().resolve("data.new"), plist);
+            IOException failure = new IOException("chmod");
+            try {
+                BundleAssets.install(cleanApk, "assets/test/", blocks, false, (file, mode) -> {
+                    if (file.isFile() && file.length() == payload.length) throw failure;
+                });
+                throw new AssertionError();
+            } catch (IOException e) {
+                check(e == failure);
+            }
+            check(java.util.Arrays.equals(changed, Files.readAllBytes(data)));
+            check(java.util.Arrays.equals(plist, Files.readAllBytes(sibling)));
+            check(blocks.list().length == 3);
+            check(BundleAssets.install(cleanApk, "assets/test/", blocks, false) == 2);
+            check(java.util.Arrays.equals(payload, Files.readAllBytes(data)));
+            check(java.util.Arrays.equals(plist, Files.readAllBytes(sibling)));
+            check(blocks.list().length == 3);
 
             System.out.println("BundleAssetsTest passed: fresh, upgrade 0700/0600 repair, macOS layout, clip exec, traversal, stamp fast-skip");
         } finally {

@@ -8,8 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
-	"io/fs"
-	"slices"
 	"strings"
 	"testing"
 
@@ -214,57 +212,11 @@ func errContains(err error, want string) bool {
 	return err != nil && strings.Contains(err.Error(), want)
 }
 
-// testRecord is a B-tree record for a test node.
-type testRecord struct{ k, v []byte }
-
-// testKey returns a file-system key of size bytes for an object and kind.
-func testKey(id, kind uint64, size int) []byte {
-	b := make([]byte, size)
-	le.PutUint64(b, id|kind<<types.OBJ_TYPE_SHIFT)
-	return b
-}
-
-// writeTestNode lays records out in b as a B-tree node with variable-size
-// entries, leaving its object header for the caller to fill and seal.
-func writeTestNode(b []byte, flags, level uint16, records []testRecord) {
-	le.PutUint16(b[32:], flags)
-	le.PutUint16(b[34:], level)
-	le.PutUint32(b[36:], uint32(len(records)))
-	le.PutUint16(b[42:], uint16(len(records)*8))
-	kb := 56 + len(records)*8
-	kp := 0
-	vp := readerBlockSize
-	if flags&nodeRoot != 0 {
-		vp -= 40
-	}
-	ve := vp
-	for i, r := range records {
-		loc := 56 + i*8
-		le.PutUint16(b[loc:], uint16(kp))
-		le.PutUint16(b[loc+2:], uint16(len(r.k)))
-		copy(b[kb+kp:], r.k)
-		kp += len(r.k)
-		vp -= len(r.v)
-		copy(b[vp:], r.v)
-		le.PutUint16(b[loc+4:], uint16(ve-vp))
-		le.PutUint16(b[loc+6:], uint16(len(r.v)))
-	}
-	if kb+kp > vp {
-		panic("test node overflows its block")
-	}
-}
-
 func rangedFixture() []byte { return rangedFixtureNamed("fixture.loctable") }
 
 // rangedFixtureNamed builds the fixture with its first directory entry named
 // first.
-func rangedFixtureNamed(first string) []byte { return rangedFixtureWith(first, false) }
-
-// ownedFixture is the fixture with owners on its inodes, an inode record for
-// the root directory, and a sticky subdirectory "tmp" (inode 7).
-func ownedFixture() []byte { return rangedFixtureWith("fixture.loctable", true) }
-
-func rangedFixtureWith(first string, owned bool) []byte {
+func rangedFixtureNamed(first string) []byte {
 	const payloadBlock = 9
 	const (
 		rootLeaf   = uint16(types.BTNODE_ROOT | types.BTNODE_LEAF)
@@ -296,7 +248,7 @@ func rangedFixtureWith(first string, owned bool) []byte {
 	le.PutUint64(b[48:], 5)
 	le.PutUint64(b[16:], 1)
 	seal(b)
-	type rec = testRecord
+	type rec struct{ k, v []byte }
 	u64s := func(values ...uint64) []byte {
 		b := make([]byte, 0, len(values)*8)
 		for _, v := range values {
@@ -306,14 +258,40 @@ func rangedFixtureWith(first string, owned bool) []byte {
 	}
 	pair := func(oid, physical uint64) rec { return rec{u64s(oid, 1), u64s(0, physical)} }
 	node := func(index int, flags uint16, level uint16, records []rec) {
-		writeTestNode(block(index), flags, level, records)
+		b := block(index)
+		le.PutUint16(b[32:], flags)
+		le.PutUint16(b[34:], level)
+		le.PutUint32(b[36:], uint32(len(records)))
+		le.PutUint16(b[42:], uint16(len(records)*8))
+		kb := 56 + len(records)*8
+		kp := 0
+		vp := readerBlockSize
+		if flags&nodeRoot != 0 {
+			vp -= 40
+		}
+		ve := vp
+		for i, r := range records {
+			loc := 56 + i*8
+			le.PutUint16(b[loc:], uint16(kp))
+			le.PutUint16(b[loc+2:], uint16(len(r.k)))
+			copy(b[kb+kp:], r.k)
+			kp += len(r.k)
+			vp -= len(r.v)
+			copy(b[vp:], r.v)
+			le.PutUint16(b[loc+4:], uint16(ve-vp))
+			le.PutUint16(b[loc+6:], uint16(len(r.v)))
+		}
 		if flags&nodeNoHeader == 0 {
-			seal(block(index))
+			seal(b)
 		}
 	}
 	node(2, rootLeaf, 0, []rec{pair(100, 3)})
 	node(5, rootLeaf, 0, []rec{pair(200, 6), pair(201, 7)})
-	key := testKey
+	key := func(id, kind uint64, size int) []byte {
+		b := make([]byte, size)
+		le.PutUint64(b, id|kind<<types.OBJ_TYPE_SHIFT)
+		return b
+	}
 	dirrec := func(name string, id uint64, kind uint16) rec {
 		k := key(types.ROOT_DIR_INO_NUM, kindDirRec, 12+len(name)+1)
 		le.PutUint32(k[8:], uint32(len(name)+1))
@@ -344,47 +322,21 @@ func rangedFixtureWith(first string, owned bool) []byte {
 	cmpHeader = le.AppendUint32(cmpHeader, cmpAttrUncompressed)
 	cmpHeader = le.AppendUint64(cmpHeader, uint64(len(cmpPayload)))
 	cmpHeader = append(append(cmpHeader, 0xcc), cmpPayload...)
-	own := func(r rec, uid, gid uint32) rec {
-		le.PutUint32(r.v[72:], uid)
-		le.PutUint32(r.v[76:], gid)
-		return r
-	}
-	fileMode := uint16(types.REG) | 0755
-	if owned {
-		fileMode = uint16(types.REG) | 04755
-	}
-	leaf := []rec{
+	node(7, sealedLeaf, 0, []rec{
 		dirrec(first, 3, uint16(types.DT_REG)),
 		dirrec("link", 4, uint16(types.DT_LNK)),
 		dirrec("stream.cmp", 5, uint16(types.DT_REG)),
-		inode(3, 7, fileMode),
+		inode(3, 7, uint16(types.REG)|0755),
 		// An embedded resource fork that the plain file never needs.
 		xattr(3, types.XATTR_RESOURCEFORK_EA_NAME, xattrEmbedded, []byte("fork")),
 		inode(4, 0, uint16(types.LNK)|0755),
 		xattr(4, types.XATTR_SYMLINK_EA_NAME, xattrEmbedded, []byte("fixture.loctable\x00")),
 		inode(5, 0, uint16(types.REG)|0644),
 		xattr(5, types.XATTR_DECMPFS_EA_NAME, xattrStream, u64s(6, uint64(len(cmpHeader)), 0, 0, 0, 0)),
-	}
-	if owned {
-		own(leaf[3], 0, 80)
-		own(leaf[5], 501, 20)
-		leaf = append(leaf,
-			dirrec("tmp", 7, uint16(types.DT_DIR)),
-			own(inode(types.ROOT_DIR_INO_NUM, 0, uint16(types.DIR)|0750), 0, 80),
-			own(inode(7, 0, uint16(types.DIR)|01777), 0, 0),
-		)
-	}
-	// Leaf records sort by object, then kind, keeping directory records in
-	// the order given.
-	slices.SortStableFunc(leaf, func(a, b rec) int {
-		other := record{key: b.k}
-		return kindOrder(record{key: a.k}, other.object(), other.kind())
 	})
-	node(7, sealedLeaf, 0, leaf)
 	hash := sha256.Sum256(block(7))
 	child := append(u64s(1), hash[:]...)
-	// The index key is the first key of its child.
-	node(6, rootHashed, 1, []rec{{leaf[0].k[:8], child}})
+	node(6, rootHashed, 1, []rec{{key(types.ROOT_DIR_INO_NUM, kindDirRec, 8), child}})
 	node(8, rootLeaf, 0, []rec{
 		{u64s(3, 0), u64s(7, payloadBlock)},
 		{u64s(6, 0), u64s(uint64(len(cmpHeader)), payloadBlock+1)},
@@ -426,96 +378,6 @@ func TestReaderSealedVolume(t *testing.T) {
 	fs = openTestReader(t, image)
 	if _, err := fs.ReadDirID(types.ROOT_DIR_INO_NUM); err == nil {
 		t.Fatal("accepted a sealed child with an invalid hash")
-	}
-}
-
-// TestReaderOwners checks that the mode and owner in the inode records reach
-// a directory itself, the volume root included, each listed child, and files
-// and symbolic links.
-func TestReaderOwners(t *testing.T) {
-	r := openTestReader(t, ownedFixture())
-	dir, children, err := r.ReadDirInfoID(types.ROOT_DIR_INO_NUM)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := (Info{fs.ModeDir | 0750, uint16(types.DIR) | 0750, 0, 80}); dir != want {
-		t.Fatalf("root = %+v, want %+v", dir, want)
-	}
-	want := []EntryInfo{
-		{Entry{"fixture.loctable", 3, uint16(types.DT_REG)}, Info{fs.ModeSetuid | 0755, uint16(types.REG) | 04755, 0, 80}},
-		{Entry{"link", 4, uint16(types.DT_LNK)}, Info{fs.ModeSymlink | 0755, uint16(types.LNK) | 0755, 501, 20}},
-		{Entry{"stream.cmp", 5, uint16(types.DT_REG)}, Info{0644, uint16(types.REG) | 0644, 0, 0}},
-		{Entry{"tmp", 7, uint16(types.DT_DIR)}, Info{fs.ModeDir | fs.ModeSticky | 0777, uint16(types.DIR) | 01777, 0, 0}},
-	}
-	if !slices.Equal(children, want) {
-		t.Fatalf("children = %+v, want %+v", children, want)
-	}
-	// The listing agrees with ReadDirID, and Stat and StatID with the listing.
-	entries, err := r.ReadDirID(types.ROOT_DIR_INO_NUM)
-	if err != nil || len(entries) != len(children) {
-		t.Fatal(entries, err)
-	}
-	for i, child := range children {
-		if child.Entry != entries[i] {
-			t.Fatalf("entry %d = %+v, want %+v", i, child.Entry, entries[i])
-		}
-		if got, err := r.Stat("/" + child.Name); err != nil || got != child {
-			t.Fatalf("Stat(%s) = %+v, %v", child.Name, got, err)
-		}
-		if got, err := r.StatID(child.ID); err != nil || got != child.Info {
-			t.Fatalf("StatID(%d) = %+v, %v", child.ID, got, err)
-		}
-	}
-	for _, path := range []string{"/", ""} {
-		if root, err := r.Stat(path); err != nil || root.ID != types.ROOT_DIR_INO_NUM || root.Info != dir {
-			t.Fatalf("Stat(%q) = %+v, %v", path, root, err)
-		}
-	}
-	// An empty directory still has a mode and an owner of its own.
-	if tmp, empty, err := r.ReadDirInfoID(7); err != nil || tmp != want[3].Info || len(empty) != 0 {
-		t.Fatal(tmp, empty, err)
-	}
-	if file, _ := readTestFile(t, r, 3); file.Mode != fs.ModeSetuid|0755 || file.UID != 0 || file.GID != 80 {
-		t.Fatal(file.Mode, file.UID, file.GID)
-	}
-	if _, err := r.Stat("/missing"); err == nil {
-		t.Fatal("stat-ed a missing path")
-	}
-	if _, err := r.StatID(999); err == nil {
-		t.Fatal("stat-ed an inode number with no inode record")
-	}
-	// The plain fixture's root directory has no inode record: its entries
-	// still list, but nothing can be said of its mode or owner.
-	r = openTestReader(t, rangedFixture())
-	if _, _, err := r.ReadDirInfoID(types.ROOT_DIR_INO_NUM); !errContains(err, "no inode record") {
-		t.Fatalf("error = %v, want a missing inode record", err)
-	}
-	if info, err := r.StatID(4); err != nil || info != (Info{fs.ModeSymlink | 0755, uint16(types.LNK) | 0755, 0, 0}) {
-		t.Fatal(info, err)
-	}
-	if _, err := inodeInfo(make([]byte, 91)); err == nil {
-		t.Fatal("decoded a short inode record")
-	}
-}
-
-// TestReaderOwnersImage reads the mode and owner out of a real container,
-// testdata/test.dmg, made by a user with uid 501 and gid 20. It holds a root
-// directory and one file, with no setuid, setgid or sticky bit anywhere.
-func TestReaderOwnersImage(t *testing.T) {
-	r := openTestDMG(t)
-	dir, children, err := r.ReadDirInfoID(types.ROOT_DIR_INO_NUM)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := (Info{fs.ModeDir | 0755, uint16(types.DIR) | 0755, 501, 20}); dir != want {
-		t.Fatalf("root = %+v, want %+v", dir, want)
-	}
-	want := EntryInfo{Entry{"README.md", 16, uint16(types.DT_REG)}, Info{0644, uint16(types.REG) | 0644, 501, 20}}
-	if len(children) != 1 || children[0] != want {
-		t.Fatalf("children = %+v, want %+v", children, want)
-	}
-	if file, err := r.OpenFileID(want.ID); err != nil || file.Mode != 0644 || file.UID != 501 || file.GID != 20 {
-		t.Fatal(file, err)
 	}
 }
 
@@ -738,9 +600,19 @@ func TestReaderResourceTable(t *testing.T) {
 			t.Fatalf("offset %d: error = %v, want %q", tc.offset, err, tc.want)
 		}
 	}
-	oversized := testFork(make([]byte, readerChunkSize+2), []byte{6, 'B'})
+	// LZVN may take a little more than the chunk it encodes (afsctool writes such chunks);
+	// twice the chunk size is the limit.
+	if err := open(testFork(make([]byte, readerChunkSize+2), []byte{6, 'B'})); err != nil {
+		t.Fatalf("slightly oversized chunk: %v", err)
+	}
+	oversized := testFork(make([]byte, 2*readerChunkSize+1), []byte{6, 'B'})
 	if err := open(oversized); !errContains(err, "invalid resource offsets") {
 		t.Fatalf("oversized chunk: error = %v, want an offsets error", err)
+	}
+	// Slack after the last chunk is allowed.
+	slack := append(bytes.Clone(fork), 0, 0, 0, 0)
+	if err := open(slack); err != nil {
+		t.Fatalf("trailing slack: %v", err)
 	}
 	if err := open(fork[:8]); !errors.Is(err, io.EOF) {
 		t.Fatalf("truncated table: error = %v, want io.EOF", err)
@@ -807,6 +679,21 @@ func TestReaderZlibResource(t *testing.T) {
 	file, err := open(fork)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Read full chunks into a single destination, including the short final one.
+	whole := make([]byte, file.Size)
+	want := bytes.Join([][]byte{plain, stored[1:], []byte("END")}, nil)
+	if n, err := file.ReadAt(whole, 0); err != nil || n != len(want) || !bytes.Equal(whole, want) {
+		t.Fatalf("full zlib read: %d, %v", n, err)
+	}
+	bad := bytes.Clone(fork)
+	bad[dataOffset+4+4+8*len(blocks)+buf.Len()-1] ^= 1 // Adler-32
+	corrupt, err := open(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := corrupt.ReadAt(whole, 0); n != 0 || err == nil {
+		t.Fatalf("invalid zlib checksum: %d, %v", n, err)
 	}
 	var out [7]byte
 	n, err := file.ReadAt(out[:], readerChunkSize-3)
@@ -995,7 +882,7 @@ func FuzzOpenReader(f *testing.F) {
 			return
 		}
 		for _, entry := range entries[:min(len(entries), 8)] {
-			if found, err := fs.Lookup("/" + entry.Name); err == nil && found.Name != entry.Name && (!fs.foldNames || !asciiFoldEqual([]byte(found.Name), entry.Name)) {
+			if found, err := fs.Lookup("/" + entry.Name); err == nil && found.Name != entry.Name {
 				t.Fatalf("Lookup(%q) returned %q", entry.Name, found.Name)
 			}
 			fs.Readlink(entry.ID)

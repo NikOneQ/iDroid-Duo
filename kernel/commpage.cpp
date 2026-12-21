@@ -9,13 +9,16 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <ctime>
 #include <initializer_list>
 
 #include "commpage.h"
+#include "cpu_topo.h"
 #include "log.h"
 #include "signals.h"
+#include "threads.h"
 #include "quiescent.h"
 #include "vm.h"
 
@@ -110,6 +113,16 @@ uint64_t absolute_time() {
   return kFrequency + scale_ticks(cntvct() - boot_counter, host_scale);
 }
 
+uint64_t wait_until(uint64_t deadline) {
+  const uint64_t now = absolute_time();
+  if (deadline <= now) return 0;
+  const uint64_t ns = ticks_to_ns_saturating(deadline - now);
+  const timespec ts = {static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
+  threads::BlockingGuard bg;  // only a wait that sleeps gives up its worker slot
+  if (nanosleep(&ts, nullptr) < 0 && errno == EINTR) return 14;  // KERN_ABORTED
+  return 0;
+}
+
 void update_fast_time(bool allow) {
   g_fast_time_boot_cnt = boot_counter;
   g_fast_time_mul_int = host_scale.mul_int;
@@ -152,6 +165,7 @@ void install() {
   struct sysinfo si;
   sysinfo(&si);
   uint64_t mem = static_cast<uint64_t>(si.totalram) * si.mem_unit;
+  const cpu_topo::Info& topo = cpu_topo::info();
 
   for (uint8_t* p : {rw, ro}) {
     memcpy(p + 0x000, "commpage 64-bit\0", 16);
@@ -162,7 +176,7 @@ void install() {
     put<uint8_t>(p, 0x024, 14);                        // user page shift 32
     put<uint8_t>(p, 0x025, 14);                        // user page shift 64
     put<uint16_t>(p, 0x026, 64);                       // cache line
-    put<uint8_t>(p, 0x02F, 1);                         // clusters
+    put<uint8_t>(p, 0x02F, cpu_topo::cluster_count(topo));  // _COMM_PAGE_CPU_CLUSTERS
     put<uint8_t>(p, 0x034, static_cast<uint8_t>(ncpu));
     put<uint8_t>(p, 0x035, static_cast<uint8_t>(ncpu));
     put<uint8_t>(p, 0x036, static_cast<uint8_t>(ncpu));
@@ -170,6 +184,7 @@ void install() {
     put<uint64_t>(p, 0x038, mem);
     put<uint32_t>(p, 0x080, 0xda33d83d);               // CPUFAMILY_ARM_BLIZZARD_AVALANCHE (A15)
     put<uint32_t>(p, 0x084, 0);                        // dev firmware: no
+    cpu_topo::fill_cpu_to_cluster(topo, p + 0x200, 256);  // _COMM_PAGE_CPU_TO_CLUSTER
   }
   // The A15 timebase is also used by Swift when it converts task deadlines to ticks.
   // Only let the guest read the hardware counter directly when its frequency matches.

@@ -22,6 +22,13 @@
 // timeline semaphores instead of a SYNC_FD of each one. On the Galaxy Z Fold8 (Adreno 840,
 // Qualcomm's driver, kernel 6.12) a SYNC_FD export of a submission's fence ends the phone's
 // kernel: Oops in kgsl_timeline_fence_alloc (msm_kgsl), a hard reboot a minute into iOS.
+//
+// Device extensions the driver advertises but cannot honor are hidden from enumeration:
+// IDROID_VULKAN_HIDE_EXTENSIONS lists names (comma separated), and
+// IDROID_VULKAN_HIDE_FEEDBACK_LOOP=1 (default when IDROID_VULKAN_DRIVER_NAME is PanVK)
+// hides the attachment feedback loop extensions. gpu-host also loads this shim without a
+// custom driver when either override is explicitly requested, so the system driver can be
+// filtered too.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -34,6 +41,7 @@
 #include <adrenotools/driver.h>
 
 #include "vulkan_adapt.h"
+#include "vulkan_shim.h"
 
 static PFN_vkGetInstanceProcAddr target;
 static PFN_vkEnumerateDeviceExtensionProperties real_enum_device_exts;
@@ -41,8 +49,45 @@ static PFN_vkGetPhysicalDeviceExternalFenceProperties real_fence_props;
 static int no_fence_fd;
 static PFN_vkGetPhysicalDeviceProperties2 real_get_props2;
 static PFN_vkCreateDevice real_create_device;
+static PFN_vkEnumerateDeviceExtensionProperties real_enum_device_ext;
 static int require_panvk;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
+
+
+static VkResult VKAPI_CALL shim_enumerate_device_extension_properties(
+    VkPhysicalDevice pd, const char* layer, uint32_t* n, VkExtensionProperties* out) {
+    if (!real_enum_device_ext) return VK_ERROR_INITIALIZATION_FAILED;
+    if (layer) return real_enum_device_ext(pd, layer, n, out);
+    uint32_t total = 0;
+    VkResult r = real_enum_device_ext(pd, layer, &total, NULL);
+    if (r != VK_SUCCESS) return r;
+    VkExtensionProperties* tmp =
+        total ? (VkExtensionProperties*)malloc(total * sizeof(*tmp)) : NULL;
+    if (total && !tmp) return VK_ERROR_OUT_OF_HOST_MEMORY;
+    uint32_t got = total;
+    if (tmp) r = real_enum_device_ext(pd, layer, &got, tmp);
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
+        free(tmp);
+        return r;
+    }
+    uint32_t filtered = 0;
+    for (uint32_t i = 0; i < got; i++)
+        if (!is_hidden_extension(tmp[i].extensionName)) filtered++;
+    if (!out) {
+        *n = filtered;
+    } else {
+        uint32_t cap = *n, k = 0;
+        for (uint32_t i = 0; i < got; i++) {
+            if (is_hidden_extension(tmp[i].extensionName)) continue;
+            if (k < cap) out[k] = tmp[i];
+            k++;
+        }
+        *n = k < cap ? k : cap;
+        r = filtered > cap ? VK_INCOMPLETE : VK_SUCCESS;
+    }
+    free(tmp);
+    return r;
+}
 
 #if defined(__LP64__)
 typedef void* (*MapperGetInstanceFn)(void);
@@ -95,6 +140,7 @@ static void open_loader(void) {
     const char* name = getenv("IDROID_VULKAN_DRIVER_NAME");
     if (!name) name = "libvulkan_freedreno.so";
     require_panvk = strcmp(name, "libvulkan_panfrost.so") == 0;
+    load_hidden_extensions(require_panvk);
     void* loader = NULL;
     if (dir && hooks)
         loader = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, NULL, hooks, dir,
@@ -180,16 +226,26 @@ vkGetInstanceProcAddr(VkInstance instance, const char* name) {
     pthread_once(&once, open_loader);
     if (!target) return NULL;
     PFN_vkVoidFunction fn = target(instance, name);
-    if (no_fence_fd && fn && name) {
-        if (strcmp(name, "vkEnumerateDeviceExtensionProperties") == 0) {
-            real_enum_device_exts = (PFN_vkEnumerateDeviceExtensionProperties)fn;
-            return (PFN_vkVoidFunction)no_fence_fd_device_exts;
+    // Both filters chain where both are on: upstream's hidden extensions first, then no
+    // exportable fence (iDroid Duo's --no-fence-fd).
+    if (fn && name && strcmp(name, "vkEnumerateDeviceExtensionProperties") == 0 &&
+        (no_fence_fd || hidden_extension_count > 0)) {
+        PFN_vkVoidFunction f = fn;
+        if (hidden_extension_count > 0) {
+            real_enum_device_ext = (PFN_vkEnumerateDeviceExtensionProperties)fn;
+            f = (PFN_vkVoidFunction)shim_enumerate_device_extension_properties;
         }
-        if (strcmp(name, "vkGetPhysicalDeviceExternalFenceProperties") == 0 ||
-            strcmp(name, "vkGetPhysicalDeviceExternalFencePropertiesKHR") == 0) {
-            real_fence_props = (PFN_vkGetPhysicalDeviceExternalFenceProperties)fn;
-            return (PFN_vkVoidFunction)no_fence_fd_props;
+        if (no_fence_fd) {
+            real_enum_device_exts = (PFN_vkEnumerateDeviceExtensionProperties)f;
+            f = (PFN_vkVoidFunction)no_fence_fd_device_exts;
         }
+        return f;
+    }
+    if (no_fence_fd && fn && name &&
+        (strcmp(name, "vkGetPhysicalDeviceExternalFenceProperties") == 0 ||
+         strcmp(name, "vkGetPhysicalDeviceExternalFencePropertiesKHR") == 0)) {
+        real_fence_props = (PFN_vkGetPhysicalDeviceExternalFenceProperties)fn;
+        return (PFN_vkVoidFunction)no_fence_fd_props;
     }
     if (require_panvk && fn && name && strcmp(name, "vkCreateDevice") == 0) {
         real_create_device = (PFN_vkCreateDevice)fn;

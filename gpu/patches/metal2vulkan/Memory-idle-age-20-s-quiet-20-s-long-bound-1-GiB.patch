@@ -17,7 +17,7 @@ Upstream-Status: Inappropriate [tuned for one device's memory]
  1 file changed, 16 insertions(+), 7 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index 0dcc0763f0b5f5883a7fb4fb913bb34a9571fcbb..648e0e17e8282c09ad8131801087ba1b3a23adde 100644
+index 9f225d7d69b28e24fb6c682ccb4042f32b5cd2c0..e97d65a530a8ddb96d52fccc1a6aa1e3ed23c3c7 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
 @@ -56,9 +56,13 @@ pub(crate) const BASE_ADDRESS: u64 = 16;

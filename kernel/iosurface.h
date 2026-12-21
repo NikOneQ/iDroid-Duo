@@ -22,6 +22,8 @@ struct Plane {
   uint8_t element_width, element_height;
   uint64_t base = 0;  // IOSurfacePlaneBase: byte offset of plane backing start (<= offset when extended pixels exist)
   bool has_base = false;
+  bool has_offset = false;
+  uint32_t ext_left = 0, ext_right = 0, ext_top = 0, ext_bottom = 0;
 };
 
 // The creation properties that decide a surface's layout (0: derive it).
@@ -74,8 +76,15 @@ void unhold(uint32_t id);
 // For the GPU (the bundle's ask for a surface's block in place): where the pixels of surface
 // `id`, which this process maps at `base` and asks `length` bytes of, lie in the surface RAM,
 // as whole pages. False for a surface that lies in none, or is not that. The surface's CPU
-// locks go to the GPU's host from here on.
+// locks go to the GPU's host from here on. On success call registration_done
+// when the exchange ends, including on failure.
 bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length);
+// Complete the pin taken by pages_for_gpu. If a submitted call lost its
+// reply, the shared range must also outlive that GPU client.
+void registration_done(uint32_t id, uint64_t unconfirmed_client);
+// A locked pixel range already mapped by this process. Unlike pages_for_gpu
+// this is a CPU write, and must not mark the surface as GPU-backed.
+bool ram_pixels(uint32_t id, uint64_t base, uint64_t length, uint64_t* at);
 // Before this process reads the pixels of surface `id` without a lock of the client's (the
 // panel link's scan of the front buffer): they hold what the GPU drew.
 void cpu_reads(uint32_t id);

@@ -1,5 +1,11 @@
 package apfs
 
+/*
+#cgo LDFLAGS: -lz
+#include <zlib.h>
+*/
+import "C"
+
 import (
 	"bytes"
 	"cmp"
@@ -8,12 +14,13 @@ import (
 	"crypto/sha3"
 	"encoding/binary"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"io/fs"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"unsafe"
 
 	"github.com/blacktop/go-apfs/types"
 	"github.com/blacktop/lzfse-cgo"
@@ -88,19 +95,22 @@ type Reader struct {
 	rootOID     uint64
 	root        uint64
 	extentRoot  uint64
-	sealed      bool // the volume sets APFS_INCOMPAT_SEALED_VOLUME
-	hashedNames bool // directory keys hold a name hash: the volume is case- or normalization-insensitive
-	foldNames   bool // ASCII names fold case, in hashes and lookups: the volume is case-insensitive
+	sealed      bool                           // the volume sets APFS_INCOMPAT_SEALED_VOLUME
+	name        string
+	sum         func([]byte) [sha256.Size]byte // a sealed tree's hash of a node
 	cache       *lru.Cache[uint64, *readerBlock]
 }
 
 // readerBlock is a cached block. checksummed records whether its object
 // checksum verified, so a header-less node cached for a sealed tree is never
-// handed to a caller that requires a checksum.
+// handed to a caller that requires a checksum. sum is its SHA-256 once a
+// sealed parent has asked for it.
 type readerBlock struct {
+	node        *readerNode
 	data        []byte
 	checksummed bool
-	verified    []byte // the hash the block was found to match
+	sum         [sha256.Size]byte
+	summed      bool
 }
 
 type record struct{ key, value []byte }
@@ -130,30 +140,17 @@ type Entry struct {
 	Type uint16
 }
 
-// Info is the ownership and mode of an inode, as its inode record holds them.
-// Mode is the type and permission bits, including setuid, setgid and sticky,
-// as an fs.FileMode; RawMode is the same mode_t as stored on disk, such as
-// 0o041777 for a sticky world-writable directory. UID and GID are the owner.
-type Info struct {
-	Mode    fs.FileMode
-	RawMode uint16
-	UID     uint32
-	GID     uint32
-}
-
-// EntryInfo is a directory entry together with the Info of the inode it names.
-type EntryInfo struct {
-	Entry
-	Info
-}
-
 // File reads the logical contents of a file, decompressing as needed. Size is
-// its length in bytes; reads that reach it return io.EOF. Its Info, the
-// inode's mode and owner, is set on files returned by OpenFileID.
+// its length in bytes; reads that reach it return io.EOF. Mode is the inode's
+// type and permission bits, set on files returned by OpenFileID.
 type File struct {
 	io.ReaderAt
 	Size int64
-	Info
+	Mode fs.FileMode
+	UID  uint32
+	GID  uint32
+	// ModTime is the inode's modification time (nanoseconds since 1970).
+	ModTime int64
 }
 
 // OpenReader opens the container held in the first size bytes of source, using
@@ -230,15 +227,55 @@ func OpenReader(source io.ReaderAt, size int64) (*Reader, error) {
 	r.transaction = le.Uint64(omap[16:])
 	r.rootOID = le.Uint64(volume[136:])
 	r.extentRoot = le.Uint64(volume[1032:])
-	incompat := le.Uint64(volume[56:])
-	r.sealed = incompat&uint64(types.APFS_INCOMPAT_SEALED_VOLUME) != 0
-	r.foldNames = incompat&uint64(types.APFS_INCOMPAT_CASE_INSENSITIVE) != 0
-	r.hashedNames = r.foldNames || incompat&uint64(types.APFS_INCOMPAT_NORMALIZATION_INSENSITIVE) != 0
+	r.sealed = le.Uint64(volume[56:])&uint64(types.APFS_INCOMPAT_SEALED_VOLUME) != 0
+	r.name = string(bytes.TrimRight(volume[704:960], "\x00"))
+	if i := strings.IndexByte(r.name, 0); i >= 0 {
+		r.name = r.name[:i]
+	}
+	r.sum = sha256.Sum256
+	// A seal without integrity metadata has the first hash there was.
+	if meta := le.Uint64(volume[1024:]); r.sealed && meta != 0 {
+		if r.sum, err = r.sealHash(meta); err != nil {
+			return nil, err
+		}
+	}
 	r.root, err = r.mapping(r.omap, r.rootOID, r.transaction)
 	if err != nil {
 		return nil, err
 	}
 	return r, nil
+}
+
+// The hashes a seal names (im_hash_type of integrity_meta_phys_t), each of 32
+// bytes: SHA-256, and SHA3-256 as the iPhone19,4 images of iOS 27.2.1 have it.
+const (
+	readerIntegrityMeta = 0x1e
+	readerHashSHA256    = 0x1
+	readerHashSHA3_256  = 0x106
+)
+
+// sealHash returns the hash of a sealed volume's tree nodes, which the
+// volume's integrity metadata object names after its header, version and flags.
+func (r *Reader) sealHash(object uint64) (func([]byte) [sha256.Size]byte, error) {
+	address, err := r.mapping(r.omap, object, r.transaction)
+	if err != nil {
+		return nil, err
+	}
+	meta, err := r.block(address)
+	if err != nil {
+		return nil, err
+	}
+	if le.Uint32(meta[24:])&0xffff != readerIntegrityMeta {
+		return nil, fmt.Errorf("invalid APFS integrity metadata")
+	}
+	switch kind := le.Uint32(meta[40:]); kind {
+	case readerHashSHA256:
+		return sha256.Sum256, nil
+	case readerHashSHA3_256:
+		return sha3.Sum256, nil
+	default:
+		return nil, fmt.Errorf("unsupported APFS seal hash %#x", kind)
+	}
 }
 
 // readFull fills p from source at off. io.ReaderAt allows a read that ends at
@@ -266,31 +303,21 @@ func (r *Reader) block(address uint64) ([]byte, error) {
 
 // treeBlock returns a file-system or file-extent tree node. On a sealed volume
 // the node may be header-less instead of checksummed, and a non-empty hash
-// must match its hash (hashMatches).
-func (r *Reader) treeBlock(address uint64, hash []byte) ([]byte, error) {
+// must match the seal's hash of it.
+func (r *Reader) treeBlock(address uint64, hash []byte) (*readerBlock, error) {
 	block, err := r.load(address, r.sealed)
 	if err != nil {
 		return nil, err
 	}
 	if len(hash) > 0 {
-		if !bytes.Equal(block.verified, hash) {
-			if !hashMatches(block.data, hash) {
-				return nil, fmt.Errorf("APFS child hash mismatch")
-			}
-			block.verified = bytes.Clone(hash)
+		if !block.summed {
+			block.sum, block.summed = r.sum(block.data), true
+		}
+		if !bytes.Equal(hash, block.sum[:]) {
+			return nil, fmt.Errorf("APFS child hash mismatch")
 		}
 	}
-	return block.data, nil
-}
-
-// hashMatches checks data against a sealed volume's hash: SHA-256, or SHA3-256 (the A20
-// devices' OS cryptex, iPhone19,4).
-func hashMatches(data, hash []byte) bool {
-	if a := sha256.Sum256(data); bytes.Equal(hash, a[:]) {
-		return true
-	}
-	b := sha3.Sum256(data)
-	return bytes.Equal(hash, b[:])
+	return block, nil
 }
 
 // load returns the block at address from the cache or the source. It must pass
@@ -317,6 +344,18 @@ func (r *Reader) load(address uint64, headerless bool) (*readerBlock, error) {
 		r.cache.Add(address, block)
 	}
 	return block, nil
+}
+
+// Hold the parsed records for the lifetime of the validated block.
+func (b *readerBlock) parseNode() (readerNode, error) {
+	if b.node != nil {
+		return *b.node, nil
+	}
+	n, err := parseReaderNode(b.data)
+	if err == nil {
+		b.node = &n
+	}
+	return n, err
 }
 
 func parseReaderNode(data []byte) (readerNode, error) {
@@ -379,11 +418,11 @@ func parseReaderNode(data []byte) (readerNode, error) {
 
 func (r *Reader) mapping(root, object, transaction uint64) (uint64, error) {
 	for range readerMaxDepth {
-		data, err := r.block(root)
+		block, err := r.load(root, false)
 		if err != nil {
 			return 0, err
 		}
-		node, err := parseReaderNode(data)
+		node, err := block.parseNode()
 		if err != nil {
 			return 0, err
 		}
@@ -418,63 +457,44 @@ func (r *Reader) records(object uint64, physical bool) ([]record, error) {
 	if physical {
 		root = r.extentRoot
 	}
-	return r.collect(nil, root, objectMatch(object, physical), physical, map[uint64]bool{}, 0, nil)
+	return r.collect(nil, root, object, physical, map[uint64]bool{}, 0, nil)
 }
 
-// objectMatch orders a key against the records of object for collect.
-func objectMatch(object uint64, physical bool) func(record) int {
-	return func(rec record) int { return cmp.Compare(rec.treeID(physical), object) }
-}
-
-// kindOrder orders a file-system key against the records of object of one
-// kind, since file-system keys sort by object and then kind.
-func kindOrder(rec record, object, kind uint64) int {
-	return cmp.Or(cmp.Compare(rec.object(), object), cmp.Compare(rec.kind(), kind))
-}
-
-// collect appends the records under the node at address for which match
-// returns 0 to result. match orders a key against the wanted range: negative
-// if the key sorts before it, positive if after. It is the one descent for
-// both the file-system tree and the file-extent tree; physical selects the
-// extent tree's direct child addresses. A range with no records yields none,
-// without an error.
-func (r *Reader) collect(result []record, address uint64, match func(record) int, physical bool, visited map[uint64]bool, depth int, hash []byte) ([]record, error) {
+// collect appends the records for object under the node at address to result.
+// It is the one descent for both the file-system tree and the file-extent
+// tree; physical selects the extent tree's key layout and direct child
+// addresses. An object with no records yields none, without an error.
+func (r *Reader) collect(result []record, address, object uint64, physical bool, visited map[uint64]bool, depth int, hash []byte) ([]record, error) {
 	if depth >= readerMaxDepth || len(visited) >= readerMaxNodes || visited[address] {
 		return nil, fmt.Errorf("APFS tree cycle or traversal limit")
 	}
 	visited[address] = true
-	data, err := r.treeBlock(address, hash)
+	block, err := r.treeBlock(address, hash)
 	if err != nil {
 		return nil, err
 	}
-	node, err := parseReaderNode(data)
+	node, err := block.parseNode()
 	if err != nil {
 		return nil, err
 	}
 	if node.level == 0 {
 		for _, rec := range node.records {
-			if match(rec) == 0 {
+			if rec.treeID(physical) == object {
 				result = append(result, rec)
 			}
 		}
 		if len(result) > readerMaxRecords {
-			return nil, fmt.Errorf("APFS tree range exceeds the record limit")
+			return nil, fmt.Errorf("APFS object %#x exceeds the record limit", object)
 		}
 		return result, nil
 	}
-	// An index record's key is the first key of its child, so child i may
-	// hold the range unless its key sorts after the range or the next key
-	// sorts before it.
-	order := match(node.records[0])
 	for i, rec := range node.records {
-		if order > 0 {
-			break
-		}
-		next := 1 // past the range, as if a key followed the last
+		lower := rec.treeID(physical)
+		upper := ^uint64(0)
 		if i+1 < len(node.records) {
-			next = match(node.records[i+1])
+			upper = node.records[i+1].treeID(physical)
 		}
-		if order = next; next < 0 {
+		if object < lower || object > upper {
 			continue
 		}
 		if len(rec.value) < 8 {
@@ -495,7 +515,7 @@ func (r *Reader) collect(result []record, address uint64, match func(record) int
 				return nil, err
 			}
 		}
-		result, err = r.collect(result, child, match, physical, visited, depth+1, childHash)
+		result, err = r.collect(result, child, object, physical, visited, depth+1, childHash)
 		if err != nil {
 			return nil, err
 		}
@@ -503,10 +523,13 @@ func (r *Reader) collect(result []record, address uint64, match func(record) int
 	return result, nil
 }
 
-// scanDirRecords validates every entry among a directory's records and passes
-// each to visit in on-disk order. The name aliases a cached block and is only
-// valid in visit.
-func scanDirRecords(records []record, visit func(name []byte, id uint64, kind uint16)) error {
+// scanDir validates every entry of a directory and passes each to visit in
+// on-disk order. The name aliases a cached block and is only valid in visit.
+func (r *Reader) scanDir(id uint64, visit func(name []byte, id uint64, kind uint16)) error {
+	records, err := r.records(id, false)
+	if err != nil {
+		return err
+	}
 	for _, rec := range records {
 		if rec.kind() != kindDirRec {
 			continue
@@ -527,90 +550,12 @@ func scanDirRecords(records []record, visit func(name []byte, id uint64, kind ui
 	return nil
 }
 
-// dirNameHash returns the hash that a hashed directory key (j_drec_hashed_key_t)
-// stores for name, in place in its name_len_and_hash field: the low 22 bits of
-// the CRC-32C, seeded with all ones and not complemented at the end, of the
-// name's normalized and, on a case-insensitive volume, case-folded UTF-32LE
-// code points. It reports false for a name that is not ASCII, since only ASCII
-// normalizes and folds without Unicode tables, and for one longer than an
-// APFS name can be.
-func dirNameHash(name string, fold bool) (uint32, bool) {
-	var units [4 * 255]byte
-	if len(name) > len(units)/4 {
-		return 0, false
-	}
-	for i := range len(name) {
-		c := name[i]
-		if c >= 0x80 {
-			return 0, false
-		}
-		if fold {
-			c = asciiLower(c)
-		}
-		units[4*i] = c
-	}
-	crc := crc32.Checksum(units[:4*len(name)], castagnoli)
-	return ^crc << types.J_DREC_HASH_SHIFT & types.J_DREC_HASH_MASK, true
-}
-
-var castagnoli = crc32.MakeTable(crc32.Castagnoli)
-
-// asciiFoldEqual reports whether two ASCII names are one name on a
-// case-insensitive volume, differing at most in the case of their letters, as
-// dirNameHash folds them. It returns false if either name contains a non-ASCII
-// byte, since folding non-ASCII names needs Unicode tables.
-func asciiFoldEqual(a []byte, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range len(a) {
-		if a[i] >= 0x80 || b[i] >= 0x80 || asciiLower(a[i]) != asciiLower(b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func asciiLower(c byte) byte {
-	if 'A' <= c && c <= 'Z' {
-		return c + 'a' - 'A'
-	}
-	return c
-}
-
-// dirRecords returns the directory records of dir that can be named name. On a
-// volume with hashed directory keys, those are the records whose hash matches,
-// and the rest of the directory is left unread; otherwise, or when name cannot
-// be hashed, they are all of the directory's records.
-func (r *Reader) dirRecords(dir uint64, name string) ([]record, error) {
-	hash, hashed := dirNameHash(name, r.foldNames)
-	hashed = hashed && r.hashedNames
-	// A hashed directory record sorts next by hash and name. A record of dir
-	// too short to hold a hash matches, so that scanDirRecords reports it.
-	match := func(rec record) int {
-		if c := kindOrder(rec, dir, kindDirRec); c != 0 || !hashed || len(rec.key) < 12 {
-			return c
-		}
-		return cmp.Compare(le.Uint32(rec.key[8:])&types.J_DREC_HASH_MASK, hash)
-	}
-	return r.collect(nil, r.root, match, false, map[uint64]bool{}, 0, nil)
-}
-
 // ReadDirID returns the entries of the directory with inode number id, sorted
 // by name. The root directory is types.ROOT_DIR_INO_NUM. An id with no directory
 // records, including one that does not exist, yields no entries and no error.
 func (r *Reader) ReadDirID(id uint64) ([]Entry, error) {
-	records, err := r.records(id, false)
-	if err != nil {
-		return nil, err
-	}
-	return sortedEntries(records)
-}
-
-// sortedEntries returns the entries among a directory's records, sorted by name.
-func sortedEntries(records []record) ([]Entry, error) {
 	var entries []Entry
-	err := scanDirRecords(records, func(name []byte, id uint64, kind uint16) {
+	err := r.scanDir(id, func(name []byte, id uint64, kind uint16) {
 		entries = append(entries, Entry{string(name), id, kind})
 	})
 	if err != nil {
@@ -620,29 +565,18 @@ func sortedEntries(records []record) ([]Entry, error) {
 	return entries, nil
 }
 
-// Lookup resolves a slash-separated path from the root directory to its entry,
-// which has the name the directory holds. Symbolic links are not followed; use
-// Readlink to resolve one.
-//
-// On a case-insensitive volume an ASCII name matches whatever the case of its
-// letters; any other name is matched exactly. On a volume with hashed
-// directory keys, an ASCII name is found by its key alone, without reading the
-// rest of its directory; any other name by reading the directory's records.
+// Lookup resolves a slash-separated path from the root directory to its entry.
+// Names are matched exactly, and symbolic links are not followed; use Readlink
+// to resolve one.
 func (r *Reader) Lookup(path string) (Entry, error) {
 	entry := Entry{Name: "/", ID: types.ROOT_DIR_INO_NUM, Type: uint16(types.DT_DIR)}
 	for _, name := range strings.FieldsFunc(path, func(c rune) bool { return c == '/' }) {
 		var child *Entry
-		var exact bool
-		records, err := r.dirRecords(entry.ID, name)
-		if err == nil {
-			err = scanDirRecords(records, func(n []byte, id uint64, kind uint16) {
-				if !exact && string(n) == name {
-					child, exact = &Entry{name, id, kind}, true
-				} else if child == nil && r.foldNames && asciiFoldEqual(n, name) {
-					child = &Entry{string(n), id, kind}
-				}
-			})
-		}
+		err := r.scanDir(entry.ID, func(n []byte, id uint64, kind uint16) {
+			if child == nil && string(n) == name {
+				child = &Entry{name, id, kind}
+			}
+		})
 		if err != nil {
 			return entry, err
 		}
@@ -652,82 +586,6 @@ func (r *Reader) Lookup(path string) (Entry, error) {
 		entry = *child
 	}
 	return entry, nil
-}
-
-// inodeInfo decodes the owner and mode of an inode record's value, which is
-// at least 92 bytes; a nil value stands for a missing record.
-func inodeInfo(inode []byte) (Info, error) {
-	if len(inode) < 92 {
-		return Info{}, fmt.Errorf("APFS inode record is missing or short")
-	}
-	raw := le.Uint16(inode[80:])
-	return Info{Mode: fileMode(raw), RawMode: raw, UID: le.Uint32(inode[72:]), GID: le.Uint32(inode[76:])}, nil
-}
-
-// recordsInfo returns the Info of the inode record among an object's records.
-func recordsInfo(id uint64, records []record) (Info, error) {
-	for _, rec := range records {
-		if rec.kind() == kindInode {
-			return inodeInfo(rec.value)
-		}
-	}
-	return Info{}, fmt.Errorf("APFS inode %d has no inode record", id)
-}
-
-// StatID returns the mode and owner of the inode with number id, whatever its
-// type: a file, a directory (the root directory is types.ROOT_DIR_INO_NUM), a
-// symbolic link or a special file. An id without an inode record is an error.
-// It seeks to the inode record alone, without reading the rest of the object's
-// records, however many leaves a large directory or file spans.
-func (r *Reader) StatID(id uint64) (Info, error) {
-	match := func(rec record) int { return kindOrder(rec, id, kindInode) }
-	records, err := r.collect(nil, r.root, match, false, map[uint64]bool{}, 0, nil)
-	if err != nil {
-		return Info{}, err
-	}
-	return recordsInfo(id, records)
-}
-
-// Stat resolves path as Lookup does, without following symbolic links, and
-// returns its entry with the mode and owner of its inode. "/" and "" name the
-// root directory.
-func (r *Reader) Stat(path string) (EntryInfo, error) {
-	entry, err := r.Lookup(path)
-	if err != nil {
-		return EntryInfo{Entry: entry}, err
-	}
-	info, err := r.StatID(entry.ID)
-	return EntryInfo{entry, info}, err
-}
-
-// ReadDirInfoID returns the mode and owner of the directory with inode number
-// id, and its entries sorted by name, each with the mode and owner of its own
-// inode. The directory's Info comes from the same records as its entries; each
-// child costs one descent to its inode record, since a directory record holds
-// only the child's inode number and type. Unlike ReadDirID, an id without an inode
-// record is an error, as is an entry whose inode is missing.
-func (r *Reader) ReadDirInfoID(id uint64) (Info, []EntryInfo, error) {
-	records, err := r.records(id, false)
-	if err != nil {
-		return Info{}, nil, err
-	}
-	dir, err := recordsInfo(id, records)
-	if err != nil {
-		return Info{}, nil, err
-	}
-	entries, err := sortedEntries(records)
-	if err != nil {
-		return Info{}, nil, err
-	}
-	children := make([]EntryInfo, len(entries))
-	for i, entry := range entries {
-		info, err := r.StatID(entry.ID)
-		if err != nil {
-			return Info{}, nil, fmt.Errorf("%s: %w", entry.Name, err)
-		}
-		children[i] = EntryInfo{entry, info}
-	}
-	return dir, children, nil
 }
 
 type readerExtent struct{ logical, physical, length uint64 }
@@ -878,6 +736,58 @@ func (r *Reader) xattrValue(x *xattr, limit int64) ([]byte, error) {
 	return value, nil
 }
 
+// VolumeName is the volume's name (apfs_volname).
+func (r *Reader) VolumeName() string { return r.name }
+
+// Xattr is an extended attribute's name and value.
+type Xattr struct {
+	Name  string
+	Value []byte
+}
+
+// Xattrs returns the extended attributes of inode id, each of at most limit bytes (larger
+// ones are left out), without those that are the file's contents or link target: the
+// symbolic link's, and a compressed file's com.apple.decmpfs and resource fork.
+func (r *Reader) Xattrs(id uint64, limit int64) ([]Xattr, error) {
+	records, err := r.records(id, false)
+	if err != nil {
+		return nil, err
+	}
+	var list []Xattr
+	compressed := false
+	for _, rec := range records {
+		if rec.kind() != kindXattr {
+			continue
+		}
+		name, x, err := parseXattr(rec)
+		if err != nil {
+			return nil, err
+		}
+		switch name {
+		case types.XATTR_DECMPFS_EA_NAME:
+			compressed = true
+			continue
+		case types.XATTR_SYMLINK_EA_NAME:
+			continue
+		}
+		value, err := r.xattrValue(x, limit)
+		if err != nil {
+			continue
+		}
+		list = append(list, Xattr{name, value})
+	}
+	if compressed {
+		kept := list[:0]
+		for _, x := range list {
+			if x.Name != types.XATTR_RESOURCEFORK_EA_NAME {
+				kept = append(kept, x)
+			}
+		}
+		list = kept
+	}
+	return list, nil
+}
+
 // Readlink returns the target of the symbolic link with inode number id.
 func (r *Reader) Readlink(id uint64) (string, error) {
 	records, err := r.records(id, false)
@@ -935,8 +845,9 @@ func dstreamSize(inode []byte) (uint64, error) {
 	return size, nil
 }
 
-// fileMode converts the Unix mode_t of an inode.
-func fileMode(raw uint16) fs.FileMode {
+// inodeMode converts the Unix mode_t of an inode of at least 92 bytes.
+func inodeMode(inode []byte) fs.FileMode {
+	raw := le.Uint16(inode[80:])
 	mode := fs.FileMode(raw & 0777)
 	if raw&04000 != 0 {
 		mode |= fs.ModeSetuid
@@ -1002,9 +913,8 @@ func (r *Reader) OpenFileID(id uint64) (*File, error) {
 			extents = append(extents, extent)
 		}
 	}
-	info, err := inodeInfo(inode)
-	if err != nil {
-		return nil, err
+	if len(inode) < 92 {
+		return nil, fmt.Errorf("APFS file has no valid inode")
 	}
 	var file *File
 	if compression != nil {
@@ -1037,7 +947,10 @@ func (r *Reader) OpenFileID(id uint64) (*File, error) {
 			return nil, err
 		}
 	}
-	file.Info = info
+	file.Mode = inodeMode(inode)
+	file.UID = le.Uint32(inode[72:76])
+	file.ModTime = int64(le.Uint64(inode[24:32]))
+	file.GID = le.Uint32(inode[76:80])
 	return file, nil
 }
 
@@ -1204,13 +1117,13 @@ func resourceChunks(source *File, count uint64) ([]resourceChunk, error) {
 		return nil, err
 	}
 	start := le.Uint32(table)
-	if start != uint32(len(table)) || int64(le.Uint32(table[len(table)-4:])) != source.Size {
+	if start < uint32(len(table)) || int64(le.Uint32(table[len(table)-4:])) > source.Size {
 		return nil, fmt.Errorf("invalid resource table")
 	}
 	chunks := make([]resourceChunk, count)
 	for i := range chunks {
 		end := le.Uint32(table[(i+1)*4:])
-		if end <= start || end-start > readerChunkSize+1 {
+		if end <= start || end-start > 2*readerChunkSize {
 			return nil, fmt.Errorf("invalid resource offsets")
 		}
 		chunks[i] = resourceChunk{int64(start), end - start}
@@ -1255,6 +1168,33 @@ func zlibResourceChunks(source *File, count uint64) ([]resourceChunk, error) {
 	return chunks, nil
 }
 
+// zlibResourceChunks bounds each encoded length at readerChunkSize + 1.
+var encodedPool = sync.Pool{New: func() any { return new([readerChunkSize + 1]byte) }}
+
+func (r *compressedReader) inflateChunk(index int, dst []byte) error {
+	chunk := r.chunks[index]
+	buf := encodedPool.Get().(*[readerChunkSize + 1]byte)
+	defer encodedPool.Put(buf)
+	src := buf[:chunk.length]
+	if err := readFull(r.source, src, chunk.offset); err != nil {
+		return err
+	}
+	if src[0]&15 == 15 { // stored block, including its one-byte marker
+		if len(src)-1 != len(dst) {
+			return fmt.Errorf("zlib stored size mismatch")
+		}
+		copy(dst, src[1:])
+		return nil
+	}
+	// uncompress verifies the stream checksum and rejects excess output.
+	n := C.uLongf(len(dst))
+	status := C.uncompress((*C.Bytef)(unsafe.Pointer(&dst[0])), &n, (*C.Bytef)(unsafe.Pointer(&src[0])), C.uLong(len(src)))
+	if status != C.Z_OK || int(n) != len(dst) {
+		return fmt.Errorf("zlib chunk %d: status %d, decoded %d bytes, want %d", index, status, n, len(dst))
+	}
+	return nil
+}
+
 func (r *compressedReader) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, fmt.Errorf("negative compressed offset")
@@ -1264,7 +1204,19 @@ func (r *compressedReader) ReadAt(p []byte, off int64) (int, error) {
 	}
 	n := 0
 	for n < len(p) && off < r.size {
-		data, err := r.chunk(int(off / readerChunkSize))
+		// Sequential extraction consumes each whole chunk once. Inflate it
+		// into the caller's buffer instead of allocating and caching a copy.
+		index := int(off / readerChunkSize)
+		size := int(min(int64(readerChunkSize), r.size-off))
+		if r.method == cmpRsrcZlib && off%readerChunkSize == 0 && len(p)-n >= size {
+			if err := r.inflateChunk(index, p[n:n+size]); err != nil {
+				return n, err
+			}
+			n += size
+			off += int64(size)
+			continue
+		}
+		data, err := r.chunk(index)
 		if err != nil {
 			return n, err
 		}

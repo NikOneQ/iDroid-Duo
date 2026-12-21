@@ -44,7 +44,7 @@ too, but the panels, the hinge and the tuning are the Fold8's; nothing else is t
 
 ### What this fork changes
 
-On top of upstream iDroid (currently merged up to **v0.6**):
+On top of upstream iDroid (currently merged up to **v0.11** and main of 2026-12-21, d10d0d8):
 
 - **The Duo's firmware**: the app downloads the iPhone Duo IPSW from Apple and prepares it
   (`tools/fwprep`), with the Duo's device tree and IOKit registry.

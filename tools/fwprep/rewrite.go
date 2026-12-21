@@ -32,7 +32,7 @@ func rewriteCmd(args []string) error {
 			}
 			for _, m := range maps {
 				if m.initp&4 != 0 {
-					rewriteCode(b, m, o)
+					rewriteCode(b, m, o, nil)
 				}
 			}
 			_, err = applyCodePatches(b)
