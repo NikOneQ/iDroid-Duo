@@ -1000,6 +1000,7 @@ public final class MainActivity extends Activity {
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         if (link != null) link.refreshDisplayRotation();
+        if (hinge != null) hinge.setUpright(HingeLink.upright(newConfig));
         if (motionLink != null) motionLink.refreshDisplay(this);
         syncMacDisplay();
         if (newConfig.densityDpi != lastDensityDpi) {
@@ -1213,6 +1214,7 @@ public final class MainActivity extends Activity {
                 panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
             if (Kernel.started()) watchBoot(app);
         }, "boot").start();
+        hinge.setUpright(HingeLink.upright(getResources().getConfiguration()));
         hinge.start(link);
         if (!isInPictureInPictureMode()) openCameraLink();
         haptics = HapticLink.open(this, startSound::outputLatencyMs);
