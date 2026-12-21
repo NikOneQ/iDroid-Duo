@@ -72,7 +72,9 @@ jobs:
             scripts/build-location.sh \
             scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
           [ -n "$INPUTS" ]
-          echo "key=ios-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          # A fork's parts are upstream's APK's (ios-upstream): "-up2" since that job takes the
+          # pkgclient, the Mac's input daemon and the gamepad plug-in too, so older kept ones go.
+          echo "key=ios-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)${{ github.repository != 'tiann/iDroid' && '-up2' || '' }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: kept
         with:
@@ -153,13 +155,14 @@ jobs:
       - name: Pack
         run: |
           B=parts; A=up/assets
-          mkdir -p $B/camera $B/guest-audio $B/guest-audio-mac $B/guest-installer $B/guest-dns \
+          mkdir -p $B/camera $B/guest-audio $B/guest-audio-mac $B/guest-gamepad $B/guest-installer $B/guest-dns \
             $B/guest-location $B/gpu/bundle $B/gpu/bundle-watch $B/gpu/bundle-mac
           cp $A/camera/ISP.mediacapture $B/camera/
           cp -R $A/audio/iDroidAudio.driver $B/guest-audio/
           cp -R $A/audio-mac/iDroidAudio.driver $B/guest-audio-mac/
-          cp $A/daemons/idroid-installd $A/daemons/idroid-map-snapshot.dylib $A/daemons/idroid-sensors.dylib \
-            $B/guest-installer/
+          cp $A/daemons/idroid-installd $A/daemons/idroid-pkgclient $A/daemons/idroid-map-snapshot.dylib \
+            $A/daemons/idroid-sensors.dylib $A/daemons-mac/idroid-mac-input $B/guest-installer/
+          cp -R $A/gamepad/GamepadOutput.plugin $B/guest-gamepad/
           mkdir -p $B/guest-installer/share && cp -R $A/share/Payload $B/guest-installer/share/
           cp $A/daemons/idroid-dns $B/guest-dns/
           cp $A/daemons-mac/idroid-dns $B/guest-dns/idroid-dns-mac
@@ -174,11 +177,11 @@ jobs:
             $B/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio \
             $B/gpu/bundle/reims-graphics.bundle/reims-graphics $B/gpu/bundle-watch/reims-graphics.bundle/reims-graphics \
             $B/gpu/bundle-mac/reims-graphics.bundle/Contents/MacOS/reims-graphics \
-            $B/guest-installer/share/Payload/Install.app/Install
+            $B/guest-installer/share/Payload/Install.app/Install $B/guest-gamepad/GamepadOutput.plugin/GamepadOutput
           find $B/guest-installer/share/Payload -path '*.appex/*' -type f ! -name '*.plist' ! -name CodeResources \
             -exec chmod 755 {} +
           mkdir -p build/ios
-          tar -cf build/ios/ios.tar -C $B camera guest-audio guest-audio-mac guest-installer guest-dns \
+          tar -cf build/ios/ios.tar -C $B camera guest-audio guest-audio-mac guest-gamepad guest-installer guest-dns \
             guest-location gpu/bundle/reims-graphics.bundle gpu/bundle-watch/reims-graphics.bundle \
             gpu/bundle-mac/reims-graphics.bundle
           ls -l build/ios
