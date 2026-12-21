@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<resources>
-    <string name="running_channel">Система работает</string>
-    <string name="running_title">iOS работает</string>
-    <string name="running_text">Работает в фоне, чтобы шли уведомления и таймеры.</string>
-</resources>
