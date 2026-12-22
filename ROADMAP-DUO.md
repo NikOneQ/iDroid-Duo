@@ -127,6 +127,8 @@ Target: **≥ 97 % of frames on time at 8.3 ms in every row above, no frame over
 
 1. Bottom-edge Home / app-switcher swipe goes to iOS 1:1 with the finger (today One UI holds the strip and `PanelView.finishHome` replays it). Option: `navigation_bar_gesture_while_hidden=0` — **user's decision**; or gesture-exclusion rects on the panel.
 2. Rotation: iOS turns with the phone (`MotionSensors.IOS_TURNS`), landscape apps on the inner screen.
+   - ✅ 2026-12-21 (98b7dec9): the unfolded phone held upright shows the Duo's OUTER panel (iOS hears the hinge shut, on the hinge spring); landscape = inner panel. Portrait worked like this before 2cdac05f, which made the hinge pick the panel.
+   - Next: the real Duo way. backboardd and SpringBoard cannot open the "Device Orientation" and "Hinge" HID services (plugin type 3BC5CC87-845E-48AB-A9C2-9436001BA68A = AppleSPU.kext/PlugIns/AppleSPULib.plugin, factory 44F6B535-…). Give those services IOCFPlugInTypes in tools/fwprep/registry.go (motionServices, hinge) and answer AppleSPULib's user client in kernel/iokit.cpp: Start = IOServiceOpen(type 0x61736864 'ashd'), Open = IOConnectCallMethod selector 3 then IOConnectMapMemory type 0 (data queue), Close = selector 4; SendCommand 0x245b718b4, CopyEventMultiple 0x245b74dd8 still to read. Then SpringBoard gets a hinge angle and a device orientation of its own.
 3. Fold / unfold: switch inner ↔ cover screen live without restarting iOS, real hinge angle to the Duo's hinge sensor.
 4. Android back gesture off over the panel (iOS has its own edge swipe back).
 5. Keyboard: hardware keyboard / Gboard passthrough option next to the iOS keyboard.
@@ -145,8 +147,9 @@ Target: **≥ 97 % of frames on time at 8.3 ms in every row above, no frame over
 4. Notifications from iOS apps mirrored to Android (optional), clipboard shared both ways.
 5. Files: a shared folder `/sdcard/Download/iDroid` ↔ iOS Files "On My iPhone/Android".
 6. Battery and charge state, brightness tied to Android's.
-7. Bugs carried over: Wallet blank, HEIC with alpha smeared, wallpaper gallery (+) spinning, 1 of ~15 boots stuck on the logo, live (Mercury) wallpaper later.
-8. Backup/restore of the iOS user data (apps, settings) to /sdcard.
+7. Reminders' time alarms do not fire (a reminder set to 21:13 on 2026-12-21 gave no banner); Shortcuts' «Show Notification» works. Look at remindd / its alarm engine (dasd, timed).
+8. Bugs carried over: Wallet blank, HEIC with alpha smeared, wallpaper gallery (+) spinning, 1 of ~15 boots stuck on the logo, live (Mercury) wallpaper later.
+9. Backup/restore of the iOS user data (apps, settings) to /sdcard.
 
 ## Phase 4 — installing apps (IPA), from inside iOS too
 
